@@ -65,17 +65,20 @@ mx800/
                  Aucune E/S — testable sans moniteur.
   machine.py     machine à états. Aucune E/S.
   acquisition.py boucle : association, polling, courbes, watchdog
+  transport.py   liaison avec le moniteur : LAN (UDP) ou port MIB/RS232
+                 (série — cf. docs/exploitation.md)
   stockage/      SQLite (format long), HDF5 (courbes), vérification du volume
   controle.py    page d'état locale et file de commandes
   service.py     point d'entrée systemd
 outils/
   simulateur.py     moniteur MX800 simulé, avec injection de pannes
+  pont_serie.py     donne un port série au simulateur (pseudo-terminal)
   console.py        commande `mx800`
   copie.py          copie vers une clé USB, relecture, purge du Pi
   relire_courbes.py relecture HDF5 : calibration, complétude, tracé
   migrer.py         import de l'ancienne base
 deploiement/     unité systemd
-tests/           127 tests, dont les trames réelles capturées sur un MX800
+tests/           186 tests, dont les trames réelles capturées sur un MX800
 ```
 
 ## Principes de conception

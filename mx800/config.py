@@ -51,12 +51,22 @@ class Moniteur:
 
 
 @dataclass
+class Liaison:
+    #: « lan » : UDP sur eth0 (bloc opératoire). « serie » : port MIB/RS232 du
+    #: moniteur via un adaptateur USB-RS232 (réanimation, où la prise réseau
+    #: du moniteur est prise par le réseau clinique).
+    type: str = 'lan'
+    port_serie: str = '/dev/ttyUSB0'
+    debit: int = 115200
+
+
+@dataclass
 class Acquisition:
     periode_numerics_s: float = 1.0
     periode_demographiques_s: float = 30.0
     courbes: bool = False
     ondes: list[str] = field(default_factory=list)
-    mtu: int = 1364
+    mtu: int = 1364      # 1000 au plus en liaison série (PIPG p. 71)
     #: ouvrir/fermer une intervention sur admission et sortie du patient
     intervention_auto: bool = True
     #: refuser d'enregistrer quand le moniteur est en mode démonstration
@@ -87,11 +97,16 @@ class Stockage:
 class Configuration:
     site: Site
     moniteur: Moniteur = field(default_factory=Moniteur)
+    liaison: Liaison = field(default_factory=Liaison)
     acquisition: Acquisition = field(default_factory=Acquisition)
     surveillance: Surveillance = field(default_factory=Surveillance)
     stockage: Stockage = field(default_factory=Stockage)
     niveau_journal: str = 'INFO'
     chemin_etat: Path = Path('/run/mx800/status.json')
+
+    @property
+    def serie(self) -> bool:
+        return self.liaison.type == 'serie'
 
     @property
     def physio_ids_ondes(self) -> list[int]:
@@ -125,6 +140,7 @@ _SECTIONS = {
     'site':         {'nom', 'salle'},
     'moniteur':     {'mac', 'bed_label', 'ip', 'verifier_bed_label',
                      'appairage_auto'},
+    'liaison':      {'type', 'port_serie', 'debit'},
     'acquisition':  {'periode_numerics_s', 'periode_demographiques_s', 'courbes',
                      'ondes', 'mtu', 'intervention_auto', 'refuser_mode_demo'},
     'surveillance': {'silence_donnees_s', 'echecs_avant_alerte', 'seuil_disque_mo',
@@ -159,9 +175,29 @@ def valider(brut: dict) -> Configuration:
     site = brut.get('site', {})
     if not site.get('nom'):
         problemes.append("[site] nom est obligatoire (ex. « HEGP »)")
+    lia = brut.get('liaison', {})
+    type_liaison = lia.get('type', 'lan')
+    if type_liaison not in ('lan', 'serie'):
+        problemes.append(f"[liaison] type invalide : {type_liaison!r} "
+                         "(« lan » ou « serie »)")
+    serie = type_liaison == 'serie'
+    port_serie = lia.get('port_serie', '/dev/ttyUSB0')
+    if not isinstance(port_serie, str) or not port_serie.startswith('/dev/'):
+        problemes.append(f"[liaison] port_serie doit être un périphérique "
+                         f"(ex. /dev/ttyUSB0) : {port_serie!r}")
+    debit = lia.get('debit', 115200)
+    if debit not in (19200, 115200):
+        problemes.append(f"[liaison] debit={debit} invalide : 19200 ou 115200, "
+                         "selon le réglage « Fix 19200 » ou « Fix 115200 » du "
+                         "moniteur (PIPG p. 22 et 30)")
+
     mon = brut.get('moniteur', {})
     mac, ip = (mon.get('mac') or '').lower(), mon.get('ip') or ''
-    if not mac and not ip and not mon.get('appairage_auto', True):
+    if serie and (mac or ip):
+        problemes.append("[moniteur] mac et ip n'ont pas de sens en liaison "
+                         "série : le moniteur est celui qui est au bout du "
+                         "câble. Les laisser vides.")
+    if not serie and not mac and not ip and not mon.get('appairage_auto', True):
         problemes.append("[moniteur] appairage_auto = false exige mac ou ip. "
                          "Sinon le Pi ne saurait à qui parler.")
     if mac and not _MAC.match(mac):
@@ -175,9 +211,12 @@ def valider(brut: dict) -> Configuration:
         problemes.append(f"[acquisition] periode_numerics_s={periode} hors [0.5, 60] ; "
                          "le moniteur traite au plus un poll par objet et par "
                          "seconde (PIPG p. 56)")
-    mtu = acq.get('mtu', 1364)
-    if not isinstance(mtu, int) or not (300 <= mtu <= 1364):
-        problemes.append(f"[acquisition] mtu={mtu} hors [300, 1364] (PIPG p. 71)")
+    # p. 71 : MTU négociable au plus 1364 sur le LAN, 1000 sur le port MIB/RS232.
+    mtu_max = 1000 if serie else 1364
+    mtu = acq.get('mtu', mtu_max)
+    if not isinstance(mtu, int) or not (300 <= mtu <= mtu_max):
+        problemes.append(f"[acquisition] mtu={mtu} hors [300, {mtu_max}]"
+                         f"{' en liaison série' if serie else ''} (PIPG p. 71)")
 
     liste = acq.get('ondes', [])
     if not isinstance(liste, list):
@@ -233,6 +272,8 @@ def valider(brut: dict) -> Configuration:
         moniteur=Moniteur(mac=mac, bed_label=mon.get('bed_label', ''), ip=ip,
                           verifier_bed_label=mon.get('verifier_bed_label', True),
                           appairage_auto=bool(mon.get('appairage_auto', True))),
+        liaison=Liaison(type=type_liaison, port_serie=str(port_serie),
+                        debit=int(debit) if isinstance(debit, int) else 115200),
         acquisition=Acquisition(
             periode_numerics_s=float(periode),
             periode_demographiques_s=float(acq.get('periode_demographiques_s', 30.0)),

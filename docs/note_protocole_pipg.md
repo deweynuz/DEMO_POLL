@@ -355,3 +355,59 @@ Constatés sur le moniteur SALLE1 le 09/09/2026, et reproduits par le simulateur
 | `max_mtu_tx` renvoyé à **1456** | maximum annoncé 1364 (p. 71) |
 | Release non honoré tant que le MDS Create n'est pas confirmé | p. 72 ne le précise pas |
 | MDS Create ré-émis 3 fois puis ABORT à ~10 s | conséquence du timeout p. 70 |
+
+---
+
+## 8. Transport série (MIB/RS232) — p. 18-22, 30-31, 71, 280
+
+Implémenté dans `mx800/transport.py`. Vérifié contre le guide ; **pas encore
+essayé sur un moniteur**.
+
+| Élément | Valeur implémentée | Page |
+|---|---|---|
+| Protocoles de transport | « Fixed Baudrate » implémenté ; AutoSpeed (IrDA) non | 24, 30, 32 |
+| Réglages du port | 115 200 ou 19 200 bauds ; 1 start, 8 bits, sans parité, 1 stop ; pas de contrôle de flux | 30 |
+| Début / fin de trame | BOF `0xC0`, EOF `0xC1` | 30 |
+| En-tête `FrameHdr` | `protocol_id` `0x11`, `msg_type` `0x01`, `length` u16 = longueur du message sans les octets de transparence | 30-31 |
+| Trame d'un autre type | ignorée, sans la compter comme erreur | 31 |
+| FCS | CRC-CCITT (variante IrLAP/PPP, pas XMODEM), sur `Hdr` + message ; complément à un transmis, octet de poids faible d'abord | 31 |
+| Transparence | `0x7D` puis l'octet XOR `0x20`, pour `0xC0`, `0xC1`, `0x7D` — FCS compris | 31 |
+| Abandon de trame | `0x7D 0xC1`, sans FCS | 31 |
+| Cadence d'émission | le moniteur traite 4 trames par 128 ms et **ignore le surplus** : l'émission est bornée à 4 trames par fenêtre de 160 ms | 30 |
+| MTU | 1000 au plus sur MIB/RS232 (1364 sur le LAN) ; imposé par la validation de la configuration | 71 |
+| Trame corrompue, trame sans fin | jetée et comptée ; taille de trame bornée | 280 |
+| Perte de messages | non garantie par le transport : déjà couverte par le suivi des séquences et le watchdog de données | 30 |
+
+**Exemples chiffrés du guide (p. 31-32)**, repris tels quels dans
+`tests/test_transport.py::test_exemples_du_guide` :
+
+- données `3A 71` → trame `C0 3A 71 9B 26 C1` ;
+- données `3A 91` → trame `C0 3A 91 95 7D E1 C1` (le FCS contient `0xC1`, échappé).
+
+**Câble, séries MP20-90 et MX (p. 18)** — brochage droit, 20 m au plus :
+
+| RJ45 moniteur | Signal moniteur | Côté client |
+|---|---|---|
+| 4 | GND | GND |
+| 5 | TxD | RxD |
+| 7 | RxD | TxD |
+
+Le MP5 a TxD et RxD inversés (p. 21) : ce câble ne lui convient pas. Les
+broches inutilisées ne doivent pas être raccordées (p. 19).
+
+**Réglages du moniteur**
+
+- port MIB/RS232 sur **DtOut1** : `Main Setup → Hardware → Interfaces`, en
+  mode service ; le voyant jaune « flèche sortante » (mode DCC) s'allume (p. 19) ;
+- protocole : `Main Setup → Hardware → Data Export` → **Fix 115200**, en mode
+  configuration (p. 22). Sur « AutoSpeed », ce module ne peut pas communiquer.
+
+**Sécurité électrique (p. 22)** : l'interface MIB/RS232 isole galvaniquement
+le moniteur de l'appareil raccordé. Un client qui n'est pas un dispositif
+médical doit néanmoins rester hors de l'environnement du patient (1,85 m
+autour du lit), ou être alimenté par un transformateur d'isolement.
+
+**Particularité (p. 280)** : le transport n'est pas orienté connexion. Au
+démarrage, une association d'une exécution précédente peut encore exister
+côté moniteur ; elle expire par timeout. Le module reçoit alors un refus et
+réessaie avec son backoff.

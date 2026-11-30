@@ -59,6 +59,11 @@ def executer(chemin_config: Path, *, sans_page: bool = False,
     _journaliser(cfg.niveau_journal)
     log.info("mx800 %s (%s) — site %s, salle %s", VERSION, _version_git() or 'hors git',
              cfg.site.nom, cfg.site.salle)
+    if cfg.serie:
+        log.info("Liaison : port MIB/RS232 sur %s, %d bauds",
+                 cfg.liaison.port_serie, cfg.liaison.debit)
+    else:
+        log.info("Liaison : LAN (UDP)")
 
     # Le volume d'abord : si le SSD n'est pas monté, on écrirait sur la carte SD.
     V.verifier(cfg.stockage.chemin, site=cfg.site.nom, salle=cfg.site.salle,
@@ -100,7 +105,7 @@ def executer(chemin_config: Path, *, sans_page: bool = False,
     signal.signal(signal.SIGTERM, sur_signal)
     signal.signal(signal.SIGINT, sur_signal)
 
-    acquisition.ouvrir_socket()
+    acquisition.ouvrir_liaison()
     notificateur.pret()
     fin = None if duree_max is None else time.monotonic() + duree_max
     derniere_ecriture_etat = 0.0

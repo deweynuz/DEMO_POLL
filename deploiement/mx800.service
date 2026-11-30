@@ -23,6 +23,8 @@ WatchdogSec=90
 
 User=__UTILISATEUR__
 Group=__UTILISATEUR__
+# Liaison série (port MIB/RS232) : /dev/ttyUSB* appartient à dialout.
+SupplementaryGroups=dialout
 WorkingDirectory=__RACINE__
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONPATH=__RACINE__

@@ -60,7 +60,9 @@ class Moniteur:
         etiquette = (self.bed_label or '').strip()
         if etiquette:
             return etiquette
-        return 'MON-' + self.mac.replace(':', '')[-6:].upper()
+        # En liaison série il n'y a pas de MAC : on retombe sur le system_id.
+        base = self.mac or self.system_id or 'inconnu'
+        return 'MON-' + base.replace(':', '')[-6:].upper()
 
     @property
     def identifiant(self) -> str:
@@ -258,7 +260,7 @@ def memoriser(repertoire: Path, moniteur: Moniteur):
     chemin.write_text(json.dumps(asdict(moniteur), ensure_ascii=False, indent=2) + '\n',
                       encoding='utf-8')
     log.info("Moniteur mémorisé dans %s : %s (%s), salle %r",
-             chemin, moniteur.mac, moniteur.ip, moniteur.salle)
+             chemin, moniteur.identifiant, moniteur.ip, moniteur.salle)
 
 
 def oublier(repertoire: Path):

@@ -112,6 +112,8 @@ class Compteurs:
     ondes_manquantes: int = 0
     erreurs_decodage: int = 0
     reassociations_forcees: int = 0
+    #: liaison série : trames reçues abîmées (FCS, longueur) et jetées
+    trames_serie_rejetees: int = 0
 
 
 @dataclass

@@ -23,11 +23,11 @@ constaté sur le module précédent :
 from __future__ import annotations
 
 import logging
-import socket
 import time
 from datetime import datetime, timezone
 
 from . import adressage, appairage
+from . import transport as TR
 from .config import Configuration
 from .controle import FileCommandes
 from .etat import RapporteurEtat
@@ -89,7 +89,11 @@ class Acquisition:
             session_ouverte=lambda: self.session_id is not None,
             au_changement=self._sur_transition)
 
-        self.sock: socket.socket | None = None
+        #: LAN (UDP) ou port MIB/RS232 : le reste du module ne fait pas la
+        #: différence, il envoie et reçoit des messages Data Export.
+        self.liaison = (
+            TR.LiaisonSerie(config.liaison.port_serie, config.liaison.debit)
+            if config.serie else TR.LiaisonUDP(port_local, port_moniteur))
         self.adresse: str = ''
         #: Moniteur appris, mémorisé dans le volume de données. C'est lui qui
         #: donne la salle : le Pi change de bloc, la salle suit l'appareil.
@@ -104,6 +108,7 @@ class Acquisition:
         self.bed_label = ''
 
         self._invoke = 1
+        self._rejets_serie_cumules = 0   # rejets des ouvertures précédentes du port
         self._t_demande_assoc = 0.0
         self._t_dernier_poll = 0.0
         self._t_dernier_keepalive = 0.0
@@ -163,38 +168,46 @@ class Acquisition:
         self.rapporteur.ecrire()
 
     def _envoyer(self, donnees: bytes):
-        if self.sock and self.adresse:
-            self.sock.sendto(donnees, (self.adresse, self.port_moniteur))
+        try:
+            self.liaison.envoyer(donnees)
+        except TR.LiaisonIndisponible as e:
+            self._liaison_tombee(str(e))
+
+    def _liaison_tombee(self, motif: str):
+        """
+        Adaptateur USB-RS232 débranché, câble arraché. La liaison s'est fermée
+        d'elle-même ; on perd l'association et la boucle retentera d'ouvrir le
+        port à chaque essai, avec le backoff habituel. Le service ne s'arrête
+        pas : rebrancher suffit.
+        """
+        log.error("Liaison perdue : %s", motif)
+        if self.machine.etat is not Etat.DECONNECTE:
+            self._perdre(f"liaison perdue : {motif}")
 
     # ── cycle de vie ────────────────────────────────────────────────────────
 
-    def ouvrir_socket(self):
+    def ouvrir_liaison(self):
         """
-        PAS de SO_REUSEADDR : en UDP il autoriserait deux sockets à se lier au
-        même port, et les datagrammes du moniteur seraient répartis entre eux
-        au hasard. Deux instances du service se voleraient la moitié des
-        mesures, chacune croyant fonctionner. Constaté le 09/09/2026 : une
-        suite de tests lancée pendant que le service tournait recevait des
-        paquets du vrai moniteur. Mieux vaut un échec franc au démarrage.
+        LAN : un port déjà pris est une erreur franche (cf. LiaisonUDP.ouvrir).
+        Série : un adaptateur absent n'en est pas une — le Pi peut démarrer
+        avant qu'on le branche. La boucle réessaiera à chaque tentative
+        d'association.
         """
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.settimeout(0.2)
         try:
-            self.sock.bind(('', self.port_local))
-        except OSError as e:
-            raise RuntimeError(
-                f"port {self.port_local} déjà utilisé ({e}). Une autre instance "
-                f"du service tourne-t-elle ? « sudo ss -lunp | grep {self.port_local} »"
-            ) from e
+            self.liaison.ouvrir()
+        except TR.LiaisonIndisponible as e:
+            log.warning("%s — nouvel essai à la prochaine tentative d'association", e)
+
+    #: ancien nom, conservé pour les appelants existants
+    ouvrir_socket = ouvrir_liaison
 
     def fermer(self, motif: str = 'arrêt'):
         if self.session_id is not None:
             self._fermer_session(motif)
-        if self.sock:
+        if self.liaison.ouverte:
             if self.adresse and self.machine.etat is not Etat.DECONNECTE:
                 self._envoyer(T.RELEASE_REQUEST)
-            self.sock.close()
-            self.sock = None
+        self.liaison.fermer()
         self.identites.fermer()
 
     # ── interventions ───────────────────────────────────────────────────────
@@ -415,8 +428,8 @@ class Acquisition:
     # ── boucle ──────────────────────────────────────────────────────────────
 
     def executer(self, jusqu_a: float | None = None):
-        if self.sock is None:
-            self.ouvrir_socket()
+        if not self.liaison.ouverte:
+            self.ouvrir_liaison()
         self.rapporteur.notificateur.pret()
         try:
             while jusqu_a is None or self.horloge() < jusqu_a:
@@ -475,15 +488,21 @@ class Acquisition:
     # ── réception ───────────────────────────────────────────────────────────
 
     def _recevoir(self):
+        if not self.liaison.ouverte:
+            # Port série pas encore ouvert (adaptateur absent) : rien à lire.
+            # On patiente pour ne pas faire tourner la boucle à vide.
+            time.sleep(0.2)
+            return
         try:
-            donnees, pair = self.sock.recvfrom(65535)
-        except socket.timeout:
+            donnees = self.liaison.recevoir()
+        except TR.LiaisonIndisponible as e:
+            self._liaison_tombee(str(e))
             return
-        except OSError as e:
-            log.error("réception impossible : %s", e)
-            return
-        if pair[0] != self.adresse:
-            log.warning("paquet ignoré : reçu de %s, attendu de %s", pair[0], self.adresse)
+        finally:
+            if self.config.serie:
+                self.rapporteur.etat.compteurs.trames_serie_rejetees = (
+                    self._rejets_serie_cumules + self.liaison.desencadreur.erreurs)
+        if donnees is None:
             return
 
         genre = D.type_message(donnees)
@@ -534,6 +553,11 @@ class Acquisition:
                 and apdu.command_type == C.CMD_CONFIRMED_EVENT_REPORT):
             self._sur_mds_create(donnees)
             return
+        if self.session_id is None:
+            # Réponse tardive d'une association déjà perdue (elle traînait dans
+            # la liaison). Sans session, rien ne peut être enregistré : la
+            # traiter ferait échouer l'écriture en base.
+            return
         if apdu.command_type == C.CMD_CONFIRMED_ACTION:
             self._sur_resultat_poll(donnees, apdu)
         elif apdu.command_type == C.CMD_GET:
@@ -554,6 +578,9 @@ class Acquisition:
 
         if self.machine.etat is not Etat.ASSOCIATION:
             return
+
+        if self.config.serie:
+            self._reconnaitre_moniteur_serie(mds)
 
         # Épinglée en configuration : discordance = refus. Sinon l'étiquette
         # est une information qu'on suit, pas une contrainte — le Pi change de
@@ -582,6 +609,10 @@ class Acquisition:
         self._ouvrir_session(mds)
         self.machine.transition(Etat.ASSOCIE, "MDS Create confirmé")
         self._t_dernier_poll = 0.0
+        # Le watchdog de données mesure le silence DEPUIS cette association.
+        # Sans cette remise à zéro, après une coupure plus longue que le seuil,
+        # il se déclenchait dès la reprise et forçait une réassociation de trop.
+        self._t_derniere_ecriture = self.horloge()
         self._t_dernier_keepalive = self.horloge()
 
     def _sur_resultat_poll(self, donnees: bytes, apdu):
@@ -791,6 +822,17 @@ class Acquisition:
           3. sinon, on appaire — c'est le cas du Pi qu'on vient de rebrancher
              dans une autre salle.
         """
+        if self.config.serie:
+            # Liaison point à point : rien à résoudre. Il faut seulement que le
+            # port soit ouvert — c'est ici qu'on retente après un débranchement.
+            if not self.liaison.ouverte:
+                self._rejets_serie_cumules += self.liaison.desencadreur.erreurs
+                try:
+                    self.liaison.ouvrir()
+                except TR.LiaisonIndisponible as e:
+                    raise adressage.AdresseIntrouvable(str(e)) from e
+            return self.liaison.adresse
+
         if self.config.moniteur.mac or self.config.moniteur.ip:
             return adressage.resoudre(
                 mac=self.config.moniteur.mac, ip=self.config.moniteur.ip,
@@ -831,6 +873,22 @@ class Acquisition:
         self._changer_de_moniteur(choisi)
         return choisi.ip
 
+    def _reconnaitre_moniteur_serie(self, mds: D.MdsCreate):
+        """
+        En liaison série il n'y a ni MAC ni appairage : le moniteur est celui
+        qui est au bout du câble, et on ne le connaît qu'une fois associé. Son
+        identité est le system_id qu'il annonce. S'il diffère de celui qu'on
+        avait retenu, le câble a été rebranché sur un autre moniteur — donc un
+        autre lit et un autre patient : l'intervention en cours est close.
+        """
+        identifiant = mds.system_id or ''
+        if self.moniteur is not None and self.moniteur.system_id == identifiant:
+            return
+        self._changer_de_moniteur(appairage.Moniteur(
+            mac='', ip=self.adresse, bed_label=mds.bed_label or '',
+            system_id=identifiant, modele=mds.modele or '',
+            mode_operation=mds.mode_operation, appris_utc=_utc()))
+
     def _changer_de_moniteur(self, nouveau: appairage.Moniteur | None):
         """
         Un autre moniteur, donc une autre salle et un autre patient :
@@ -847,13 +905,13 @@ class Acquisition:
             appairage.oublier(self.config.stockage.chemin)
             return
         appairage.memoriser(self.config.stockage.chemin, nouveau)
-        if ancien is None or ancien.mac != nouveau.mac:
+        if ancien is None or ancien.identifiant != nouveau.identifiant:
             log.warning("Moniteur appairé : %s (%s), salle %r, %s",
-                        nouveau.mac, nouveau.ip, nouveau.salle,
+                        nouveau.identifiant, nouveau.ip, nouveau.salle,
                         nouveau.modele or 'modèle inconnu')
             self.base.enregistrer_evenement(
                 niveau='WARNING',
-                message=f"appairage : {nouveau.mac} ({nouveau.ip}), salle "
+                message=f"appairage : {nouveau.identifiant} ({nouveau.ip}), salle "
                         f"{nouveau.salle!r}")
         self.rapporteur.mettre_a_jour(salle=self.salle,
                                       moniteur_bed_label=nouveau.bed_label)
@@ -878,6 +936,9 @@ class Acquisition:
             return
         self.rapporteur.signaler_vie_sans_donnees()
         self.adresse = adresse
+        self.liaison.adresse = adresse
+        if not self.config.serie:
+            self.liaison.port_moniteur = self.port_moniteur
         self.machine.transition(Etat.ASSOCIATION, f"Association Request -> {self.adresse}")
         self._t_demande_assoc = self.horloge()
         self._envoyer(T.construire_assoc_request(

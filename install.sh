@@ -34,6 +34,9 @@ COURBES=""; ONDES=""
 ONDES_STANDARD="NOM_ECG_ELEC_POTL_II,NOM_PLETH,NOM_PRESS_BLD_ART_ABP,NOM_PRESS_BLD_ART,NOM_AWAY_CO2"
 ONDES_CARDIAQUE="$ONDES_STANDARD,NOM_PRESS_BLD_ART_PULM,NOM_PRESS_BLD_VEN_CENT"
 INTERACTIF=1; DEMARRER=1; CONFIGURER_RESEAU=0
+# Liaison avec le moniteur : lan (UDP sur eth0, bloc) ou serie (port MIB/RS232
+# par adaptateur USB-RS232, réanimation). Vide = reprendre l'existant, sinon lan.
+LIAISON=""; PORT_SERIE=""
 
 V=$'\033[32m'; R=$'\033[31m'; O=$'\033[33m'; G=$'\033[90m'; N=$'\033[0m'
 [ -t 1 ] || { V=""; R=""; O=""; G=""; N=""; }
@@ -56,6 +59,10 @@ Options :
   --mac XX:XX:XX:XX:XX:XX      FIGE le moniteur (par défaut : appris seul)
                                « auto » lève un épinglage existant : --salle auto --mac auto
   --ip A.B.C.D                 fige l'adresse du moniteur
+  --liaison lan|serie          lan : réseau sur eth0 (défaut) ; serie : port
+                               MIB/RS232 du moniteur par adaptateur USB-RS232
+  --port-serie /dev/ttyUSBn    périphérique de l'adaptateur (défaut /dev/ttyUSB0 ;
+                               implique --liaison serie)
   --courbes                    enregistrer les courbes (défaut d'une installation neuve)
   --sans-courbes               numerics seuls
   --ondes LISTE                standard, cardiaque, ou noms séparés par des virgules
@@ -77,6 +84,10 @@ while [ $# -gt 0 ]; do
         --salle)    SALLE="$2"; shift 2 ;;
         --mac)      MAC="$2"; shift 2 ;;
         --ip)       IP="$2"; shift 2 ;;
+        --liaison)  case "$2" in lan|serie) LIAISON="$2" ;;
+                        *) echec "--liaison attend lan ou serie" ;; esac
+                    shift 2 ;;
+        --port-serie) PORT_SERIE="$2"; shift 2 ;;
         --courbes)      [ "$COURBES" != 0 ] || echec "--courbes et --sans-courbes sont incompatibles"
                         COURBES=1; shift ;;
         --sans-courbes) [ "$COURBES" != 1 ] || echec "--courbes et --sans-courbes sont incompatibles"
@@ -92,6 +103,10 @@ while [ $# -gt 0 ]; do
         *) echec "option inconnue : $1  (--help)" ;;
     esac
 done
+if [ -n "$PORT_SERIE" ]; then
+    [ "$LIAISON" != lan ] || echec "--port-serie et --liaison lan sont incompatibles"
+    LIAISON=serie
+fi
 if [ -n "$ONDES" ]; then
     [ "$COURBES" != 0 ] || echec "--ondes et --sans-courbes sont incompatibles"
     COURBES=1
@@ -326,6 +341,46 @@ else
     fi
 fi
 
+# ── Liaison ─────────────────────────────────────────────────────────────────
+# Non demandée : le LAN reste le cas général. Le réglage existant est conservé
+# tant que --liaison ou --port-serie ne le change pas.
+etape "Liaison avec le moniteur"
+if [ -f "$CONFIG" ]; then
+    read -r LIAISON_EXIST PORT_EXIST < <(sudo cat "$CONFIG" | python3 -c '
+import sys, tomllib
+try:
+    lia = tomllib.loads(sys.stdin.read()).get("liaison", {})
+except Exception:
+    sys.exit(0)
+print(lia.get("type", "lan"), lia.get("port_serie", "/dev/ttyUSB0"))') || true
+    LIAISON="${LIAISON:-${LIAISON_EXIST:-}}"
+    [ "$LIAISON" = serie ] && PORT_SERIE="${PORT_SERIE:-${PORT_EXIST:-}}"
+fi
+LIAISON="${LIAISON:-lan}"
+PORT_SERIE="${PORT_SERIE:-/dev/ttyUSB0}"
+if [ "$LIAISON" = serie ]; then
+    ok "liaison série : port MIB/RS232 du moniteur, sur $PORT_SERIE"
+    if [ -n "$MAC$IP" ]; then
+        avert "épinglage par MAC/IP levé : sans objet en liaison série"
+        MAC=""; IP=""
+    fi
+    # Le port série appartient au groupe dialout.
+    if id -nG "$UTILISATEUR" | tr ' ' '\n' | grep -qx dialout; then
+        ok "$UTILISATEUR est dans le groupe dialout"
+    else
+        sudo usermod -aG dialout "$UTILISATEUR"
+        ok "$UTILISATEUR ajouté au groupe dialout"
+    fi
+    if [ -e "$PORT_SERIE" ]; then
+        ok "$PORT_SERIE présent"
+    else
+        avert "$PORT_SERIE absent : brancher l'adaptateur USB-RS232 (le service attendra)"
+    fi
+    info "sur le moniteur : port MIB/RS232 en « DtOut1 », et Data Export réglé sur « Fix 115200 »"
+else
+    ok "liaison LAN (eth0)"
+fi
+
 # ── Courbes ─────────────────────────────────────────────────────────────────
 # Activées par défaut sur une installation neuve. Sur un Pi déjà configuré,
 # le réglage existant est proposé (interactif) ou conservé (non interactif) :
@@ -464,6 +519,18 @@ appairage_auto = true
 bed_label = "$SALLE"
 verifier_bed_label = true
 
+[liaison]
+# lan   : réseau sur eth0 (bloc opératoire).
+# serie : port MIB/RS232 du moniteur par un adaptateur USB-RS232 — pour les
+#         moniteurs dont la prise réseau est prise par le réseau clinique
+#         (réanimation). mac et ip doivent alors rester vides, et le port du
+#         moniteur être réglé en « Data Out », protocole « Fix 115200 ».
+#         debit = 115200 ou 19200, comme sur le moniteur.
+# Changer par : ./install.sh --liaison lan | --liaison serie [--port-serie /dev/ttyUSB0]
+type       = "$LIAISON"
+port_serie = "$PORT_SERIE"
+debit      = 115200
+
 [acquisition]
 periode_numerics_s       = 1.0
 periode_demographiques_s = 30.0
@@ -475,7 +542,8 @@ refuser_mode_demo        = true
 # Réglage aussi possible par ./install.sh --courbes | --sans-courbes | --ondes.
 courbes = $COURBES_TOML
 ondes   = $ONDES_TOML
-mtu     = 1364
+# 1364 au plus sur le LAN, 1000 au plus en liaison série (PIPG p. 71).
+mtu     = $([ "$LIAISON" = serie ] && echo 1000 || echo 1364)
 
 [surveillance]
 silence_donnees_s   = 60
@@ -574,6 +642,7 @@ ${V}Installation terminée.${N}
   Configuration     sudo nano $CONFIG
                     sudo systemctl restart mx800.service
   Données           $DONNEES
+  Liaison           $([ "$LIAISON" = serie ] && echo "série (MIB/RS232) sur $PORT_SERIE" || echo "LAN (eth0)")  —  ./install.sh --liaison lan | serie
   Courbes           $([ "$COURBES" = 1 ] && echo "activées ($NB_ONDES ondes)" || echo "désactivées")  —  ./install.sh --courbes | --sans-courbes | --ondes LISTE
 
 FIN
