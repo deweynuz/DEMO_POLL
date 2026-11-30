@@ -12,6 +12,8 @@ c'est-à-dire la partition SCADA. Les labels EMFC de la p. 188 (partition
 0x0401xxxx) pointent parfois vers le même physio_id et sont écartés.
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 
 

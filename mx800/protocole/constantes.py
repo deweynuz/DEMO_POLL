@@ -11,6 +11,8 @@ Source : Philips IntelliVue Data Export Interface Programming Guide, rév. G.0
          Les numéros de page sont ceux IMPRIMÉS sur la page (= page PDF - 1).
 """
 
+from __future__ import annotations
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Transport
 # ─────────────────────────────────────────────────────────────────────────────

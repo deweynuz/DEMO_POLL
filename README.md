@@ -73,6 +73,7 @@ mx800/
 outils/
   simulateur.py     moniteur MX800 simulé, avec injection de pannes
   pont_serie.py     donne un port série au simulateur (pseudo-terminal)
+  essai_serie.py    essai complet en liaison série depuis un portable, sans installer
   console.py        commande `mx800`
   copie.py          copie vers une clé USB, relecture, purge du Pi
   relire_courbes.py relecture HDF5 : calibration, complétude, tracé

@@ -14,6 +14,8 @@ la grandeur de base et ses composantes SYS / DIA / MEAN, qui arrivent dans un
 NuObsValueCmp (PIPG p. 77).
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 
 
