@@ -360,8 +360,9 @@ Constatés sur le moniteur SALLE1 le 09/09/2026, et reproduits par le simulateur
 
 ## 8. Transport série (MIB/RS232) — p. 18-22, 30-31, 71, 280
 
-Implémenté dans `mx800/transport.py`. Vérifié contre le guide ; **pas encore
-essayé sur un moniteur**.
+Implémenté dans `mx800/transport.py`. Vérifié contre le guide, et **essayé sur
+un MX800 le 30/11/2026** (association, numerics, courbes à 115 200 bauds, sans
+trame rejetée).
 
 | Élément | Valeur implémentée | Page |
 |---|---|---|

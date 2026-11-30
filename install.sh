@@ -150,9 +150,103 @@ else
     ok "h5py et numpy installés"
 fi
 
+# ── Liaison avec le moniteur ────────────────────────────────────────────────
+# Sur un Pi déjà configuré, le réglage existant est conservé tant que
+# --liaison ou --port-serie ne le change pas. Sur une installation neuve, la
+# question est posée. Après coup : « mx800 liaison lan | serie ».
+etape "Liaison avec le moniteur"
+adaptateurs_serie() {   # les adaptateurs USB-série branchés, nom stable d'abord
+    local trouves=()
+    shopt -s nullglob
+    trouves=(/dev/serial/by-id/*)
+    [ ${#trouves[@]} -gt 0 ] || trouves=(/dev/ttyUSB* /dev/ttyACM*)
+    shopt -u nullglob
+    [ ${#trouves[@]} -eq 0 ] || printf '%s\n' "${trouves[@]}"
+}
+if [ -f "$CONFIG" ]; then
+    read -r LIAISON_EXIST PORT_EXIST < <(sudo cat "$CONFIG" | python3 -c '
+import sys, tomllib
+try:
+    lia = tomllib.loads(sys.stdin.read()).get("liaison", {})
+except Exception:
+    sys.exit(0)
+print(lia.get("type", "lan"), lia.get("port_serie", "/dev/ttyUSB0"))') || true
+    LIAISON="${LIAISON:-${LIAISON_EXIST:-}}"
+    [ "$LIAISON" = serie ] && PORT_SERIE="${PORT_SERIE:-${PORT_EXIST:-}}"
+fi
+mapfile -t ADAPTATEURS < <(adaptateurs_serie)
+if [ -z "$LIAISON" ] && [ "$INTERACTIF" = 1 ]; then
+    echo "  Comment ce Pi est-il relié au moniteur ?"
+    echo
+    echo "    1) réseau : câble Ethernet sur la prise LAN du moniteur     (bloc opératoire)"
+    echo "    2) série  : adaptateur USB-RS232 sur son port MIB/RS232     (moniteur déjà"
+    echo "                relié au réseau du service, par exemple en réanimation)"
+    echo
+    if [ ${#ADAPTATEURS[@]} -gt 0 ]; then
+        info "adaptateur USB-série détecté : ${ADAPTATEURS[0]##*/}"
+        DEFAUT_LIAISON=2
+    else
+        DEFAUT_LIAISON=1
+    fi
+    read -r -p "  Choix [$DEFAUT_LIAISON] : " choix; choix="${choix:-$DEFAUT_LIAISON}"
+    case "$choix" in
+        1) LIAISON=lan ;;
+        2) LIAISON=serie ;;
+        *) echec "choix invalide : $choix" ;;
+    esac
+fi
+LIAISON="${LIAISON:-lan}"
+if [ "$LIAISON" = serie ]; then
+    if [ -z "$PORT_SERIE" ]; then
+        if [ ${#ADAPTATEURS[@]} -gt 1 ] && [ "$INTERACTIF" = 1 ]; then
+            echo "  Plusieurs adaptateurs USB-série sont branchés :"
+            i=1
+            for adaptateur in "${ADAPTATEURS[@]}"; do
+                printf '    %d) %s\n' "$i" "$adaptateur"; i=$((i+1))
+            done
+            read -r -p "  Lequel va au moniteur ? [1] : " choix; choix="${choix:-1}"
+            [[ "$choix" =~ ^[0-9]+$ ]] && [ "$choix" -ge 1 ] && [ "$choix" -le ${#ADAPTATEURS[@]} ] \
+                || echec "choix invalide : $choix"
+            PORT_SERIE="${ADAPTATEURS[$((choix-1))]}"
+        else
+            PORT_SERIE="${ADAPTATEURS[0]:-/dev/ttyUSB0}"
+        fi
+    fi
+    ok "liaison série : port MIB/RS232 du moniteur, sur $PORT_SERIE"
+    # Le port série appartient au groupe dialout.
+    if id -nG "$UTILISATEUR" | tr ' ' '\n' | grep -qx dialout; then
+        ok "$UTILISATEUR est dans le groupe dialout"
+    else
+        sudo usermod -aG dialout "$UTILISATEUR"
+        ok "$UTILISATEUR ajouté au groupe dialout (pris en compte à la prochaine session)"
+    fi
+    if [ -e "$PORT_SERIE" ]; then
+        ok "adaptateur présent"
+    else
+        avert "$PORT_SERIE absent : brancher l'adaptateur USB-RS232 (le service attendra)"
+    fi
+    info "sur le moniteur : port MIB/RS232 en « Sorti1 » (DtOut1), Export données sur « Fix 115200 »"
+else
+    PORT_SERIE="${PORT_SERIE:-/dev/ttyUSB0}"
+    ok "liaison réseau (LAN, prise eth0)"
+fi
+info "changer plus tard : mx800 liaison lan | serie"
+
 # ── Réseau : vérifié, pas modifié ───────────────────────────────────────────
 etape "Réseau"
-if [ "$CONFIGURER_RESEAU" = 1 ]; then
+# Installation neuve en liaison réseau, sans dnsmasq : le moniteur n'obtiendrait
+# jamais d'adresse. On propose de configurer, plutôt que de laisser un Pi qui
+# ne peut pas fonctionner. Jamais sur un Pi déjà configuré.
+if [ "$LIAISON" = lan ] && [ "$CONFIGURER_RESEAU" = 0 ] && [ "$INTERACTIF" = 1 ] \
+   && [ ! -f "$CONFIG" ] && ! systemctl is-active --quiet dnsmasq; then
+    echo "  Ce Pi ne sert pas encore d'adresse aux moniteurs (eth0 et dnsmasq)."
+    read -r -p "  Configurer le réseau moniteur maintenant ? [O/n] : " reponse
+    [[ "${reponse:-O}" =~ ^[OoYy]$ ]] && CONFIGURER_RESEAU=1
+fi
+if [ "$LIAISON" = serie ] && [ "$CONFIGURER_RESEAU" = 0 ]; then
+    ok "liaison série : le réseau moniteur (eth0, dnsmasq) n'est pas utilisé"
+    info "pour passer un jour en réseau : mx800 reseau --configurer, puis mx800 liaison lan"
+elif [ "$CONFIGURER_RESEAU" = 1 ]; then
     # La configuration elle-même est dans deploiement/reseau.sh, que la
     # commande « mx800 reseau --configurer » appelle aussi après l'installation.
     bash "$RACINE/deploiement/reseau.sh" || exit 1
@@ -168,8 +262,10 @@ else
         avert "eth0 sans adresse IPv4"
     fi
 fi
-NB_MONITEURS=$(grep -ci '00:09:fb' /var/lib/misc/dnsmasq.leases 2>/dev/null || true)
-info "moniteurs Philips dans les baux : ${NB_MONITEURS:-0}"
+if [ "$LIAISON" != serie ]; then
+    NB_MONITEURS=$(grep -ci '00:09:fb' /var/lib/misc/dnsmasq.leases 2>/dev/null || true)
+    info "moniteurs Philips dans les baux : ${NB_MONITEURS:-0}"
+fi
 
 # ── Stockage ────────────────────────────────────────────────────────────────
 etape "Stockage"
@@ -341,44 +437,11 @@ else
     fi
 fi
 
-# ── Liaison ─────────────────────────────────────────────────────────────────
-# Non demandée : le LAN reste le cas général. Le réglage existant est conservé
-# tant que --liaison ou --port-serie ne le change pas.
-etape "Liaison avec le moniteur"
-if [ -f "$CONFIG" ]; then
-    read -r LIAISON_EXIST PORT_EXIST < <(sudo cat "$CONFIG" | python3 -c '
-import sys, tomllib
-try:
-    lia = tomllib.loads(sys.stdin.read()).get("liaison", {})
-except Exception:
-    sys.exit(0)
-print(lia.get("type", "lan"), lia.get("port_serie", "/dev/ttyUSB0"))') || true
-    LIAISON="${LIAISON:-${LIAISON_EXIST:-}}"
-    [ "$LIAISON" = serie ] && PORT_SERIE="${PORT_SERIE:-${PORT_EXIST:-}}"
-fi
-LIAISON="${LIAISON:-lan}"
-PORT_SERIE="${PORT_SERIE:-/dev/ttyUSB0}"
-if [ "$LIAISON" = serie ]; then
-    ok "liaison série : port MIB/RS232 du moniteur, sur $PORT_SERIE"
-    if [ -n "$MAC$IP" ]; then
-        avert "épinglage par MAC/IP levé : sans objet en liaison série"
-        MAC=""; IP=""
-    fi
-    # Le port série appartient au groupe dialout.
-    if id -nG "$UTILISATEUR" | tr ' ' '\n' | grep -qx dialout; then
-        ok "$UTILISATEUR est dans le groupe dialout"
-    else
-        sudo usermod -aG dialout "$UTILISATEUR"
-        ok "$UTILISATEUR ajouté au groupe dialout"
-    fi
-    if [ -e "$PORT_SERIE" ]; then
-        ok "$PORT_SERIE présent"
-    else
-        avert "$PORT_SERIE absent : brancher l'adaptateur USB-RS232 (le service attendra)"
-    fi
-    info "sur le moniteur : port MIB/RS232 en « DtOut1 », et Data Export réglé sur « Fix 115200 »"
-else
-    ok "liaison LAN (eth0)"
+# ── Liaison série : pas d'épinglage ──────────────────────────────────────────
+# Le choix de la liaison est fait plus haut, avant l'étape Réseau.
+if [ "$LIAISON" = serie ] && [ -n "$MAC$IP" ]; then
+    avert "épinglage par MAC/IP levé : sans objet en liaison série"
+    MAC=""; IP=""
 fi
 
 # ── Courbes ─────────────────────────────────────────────────────────────────
@@ -526,7 +589,7 @@ verifier_bed_label = true
 #         (réanimation). mac et ip doivent alors rester vides, et le port du
 #         moniteur être réglé en « Data Out », protocole « Fix 115200 ».
 #         debit = 115200 ou 19200, comme sur le moniteur.
-# Changer par : ./install.sh --liaison lan | --liaison serie [--port-serie /dev/ttyUSB0]
+# Changer par : mx800 liaison lan | mx800 liaison serie [--port-serie /dev/...]
 type       = "$LIAISON"
 port_serie = "$PORT_SERIE"
 debit      = 115200
@@ -642,7 +705,7 @@ ${V}Installation terminée.${N}
   Configuration     sudo nano $CONFIG
                     sudo systemctl restart mx800.service
   Données           $DONNEES
-  Liaison           $([ "$LIAISON" = serie ] && echo "série (MIB/RS232) sur $PORT_SERIE" || echo "LAN (eth0)")  —  ./install.sh --liaison lan | serie
+  Liaison           $([ "$LIAISON" = serie ] && echo "série (MIB/RS232) sur $PORT_SERIE" || echo "LAN (eth0)")  —  changer : mx800 liaison lan | serie
   Courbes           $([ "$COURBES" = 1 ] && echo "activées ($NB_ONDES ondes)" || echo "désactivées")  —  ./install.sh --courbes | --sans-courbes | --ondes LISTE
 
 FIN

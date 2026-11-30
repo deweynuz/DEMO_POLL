@@ -13,6 +13,7 @@ d'erreur disent quoi faire.
     mx800 exporter CODE            sortir une intervention en CSV
     mx800 copier                   copier les interventions terminées sur une clé USB
     mx800 salle [NOM|auto]         voir ou changer le nom de la salle
+    mx800 liaison [lan|serie]      voir ou changer la liaison : réseau ou port série
     mx800 reseau                   état du réseau ; --configurer pour (re)configurer eth0
     mx800 moniteurs                quels moniteurs sont visibles
     mx800 diagnostiquer            pourquoi ça ne marche pas
@@ -114,6 +115,8 @@ def cmd_etat(args, cfg) -> int:
         ("lignes écrites",      compteurs.get('lignes_ecrites', 0)),
         ("coupures",            compteurs.get('aborts', 0) + compteurs.get('timeouts', 0)),
         ("lacunes",             compteurs.get('lacunes', 0)),
+        *([("trames rejetées",   compteurs.get('trames_serie_rejetees', 0))]
+          if cfg.serie else []),
         ("réassoc. forcées",    compteurs.get('reassociations_forcees', 0)),
     ]
     for etiquette, valeur in lignes:
@@ -434,9 +437,85 @@ def cmd_salle(args, cfg) -> int:
     return 1
 
 
+def cmd_liaison(args, cfg) -> int:
+    """Sans argument : la liaison actuelle. Avec « lan » ou « serie » : la change."""
+    ports = R.ports_serie()
+    if args.genre is None:
+        if cfg.serie:
+            present = Path(cfg.liaison.port_serie).exists()
+            print(f"liaison : série (port MIB/RS232 du moniteur)")
+            print(f"  adaptateur   {cfg.liaison.port_serie}  "
+                  + (f"{VERT}présent{NORMAL}" if present else f"{ROUGE}absent{NORMAL}"))
+            print(f"  débit        {cfg.liaison.debit} bauds")
+        else:
+            print("liaison : réseau (LAN, prise eth0)")
+        print("  adaptateurs USB-série branchés : "
+              + (', '.join(ports) if ports else 'aucun'))
+        print(f"{GRIS}  mx800 liaison serie [--port-serie /dev/...] [--debit 115200|19200]\n"
+              f"  mx800 liaison lan{NORMAL}")
+        return 0
+
+    if cfg.base.exists() and not args.forcer:
+        conn = sqlite3.connect(f'file:{cfg.base}?mode=ro', uri=True)
+        ouverte = conn.execute("SELECT code_recherche FROM interventions "
+                               "WHERE fin_utc IS NULL").fetchone()
+        conn.close()
+        if ouverte:
+            print(f"{ROUGE}intervention {ouverte[0]} en cours{NORMAL} : changer de liaison "
+                  f"redémarre le service et l'interromprait.\n"
+                  f"  mx800 arreter, puis relancer — ou ajouter --forcer")
+            return 1
+
+    port_serie = args.port_serie or ''
+    if args.genre == 'serie' and not port_serie:
+        # Rien de précisé : on garde le port configuré s'il est branché, sinon
+        # on prend l'adaptateur présent — s'il n'y en a qu'un, il n'y a pas à choisir.
+        if not Path(cfg.liaison.port_serie).exists():
+            if len(ports) == 1:
+                port_serie = ports[0]
+            elif len(ports) > 1:
+                print(f"{ROUGE}plusieurs adaptateurs USB-série branchés{NORMAL} — préciser "
+                      "lequel avec --port-serie :")
+                for port in ports:
+                    print(f"  {port}")
+                return 1
+    try:
+        R.regler_liaison(args.config, args.genre, port_serie=port_serie,
+                         debit=args.debit or 0)
+    except (R.ErreurReglage, K.ErreurConfiguration, OSError) as e:
+        print(f"{ROUGE}{e}{NORMAL}")
+        return 1
+    nouvelle = K.charger(args.config)
+    if nouvelle.serie:
+        print(f"liaison : série sur {nouvelle.liaison.port_serie}, "
+              f"{nouvelle.liaison.debit} bauds")
+        if not Path(nouvelle.liaison.port_serie).exists():
+            print(f"{ORANGE}  adaptateur absent pour l'instant : le service attendra "
+                  f"qu'on le branche{NORMAL}")
+        print(f"{GRIS}  sur le moniteur : port MIB/RS232 en « Sorti1 » (DtOut1), "
+              f"Export données sur « Fix {nouvelle.liaison.debit} »{NORMAL}")
+        if cfg.moniteur.mac or cfg.moniteur.ip:
+            print(f"{GRIS}  épinglage par MAC/IP levé : sans objet sur un câble série{NORMAL}")
+    else:
+        print("liaison : réseau (LAN, prise eth0)")
+        reseau = R.etat_reseau()
+        if not reseau['eth0'] or not reseau['dnsmasq']:
+            print(f"{ORANGE}  eth0 ou dnsmasq n'est pas configuré : le moniteur n'obtiendra "
+                  f"pas d'adresse — mx800 reseau --configurer{NORMAL}")
+    if R.redemarrer_service():
+        print(f"{VERT}service redémarré{NORMAL} — vérifier avec mx800 etat")
+        return 0
+    print(f"{ORANGE}configuration écrite, mais le service n'a pas redémarré : "
+          f"sudo systemctl restart {R.SERVICE}{NORMAL}")
+    return 1
+
+
 def cmd_reseau(args, cfg) -> int:
     if args.configurer:
         return R.configurer_reseau()
+    if cfg.serie:
+        print(f"{GRIS}Ce Pi est en liaison série : le réseau moniteur ci-dessous ne sert "
+              f"pas. Voir « mx800 liaison ».{NORMAL}")
     e = R.etat_reseau()
     oui, non = f"{VERT}oui{NORMAL}", f"{ROUGE}non{NORMAL}"
     print("Réseau moniteur (eth0)")
@@ -455,6 +534,11 @@ def cmd_reseau(args, cfg) -> int:
 
 
 def cmd_moniteurs(args, cfg) -> int:
+    if cfg.serie:
+        print("Ce Pi est en liaison série : le moniteur est celui qui est au bout du "
+              "câble.\n  mx800 etat      le moniteur connecté\n  mx800 liaison   "
+              "l'adaptateur et le débit")
+        return 0
     visibles = adressage.inventaire()
     if not visibles:
         print("aucun moniteur Philips visible sur eth0")
@@ -517,19 +601,27 @@ def cmd_diagnostiquer(args, cfg) -> int:
         print(f"       {GRIS}NTP dépend d'une liaison vers l'extérieur. En salle, "
               f"sans elle et sans RTC, l'horloge dérivera.{NORMAL}")
 
-    print("\nRéseau")
-    visibles = adressage.inventaire()
-    verifier("moniteurs Philips visibles", bool(visibles),
-             f"{len(visibles)} sur eth0")
-    try:
-        adresse = adressage.resoudre(mac=cfg.moniteur.mac, ip=cfg.moniteur.ip)
-        verifier("moniteur configuré résolu", True, adresse)
-        joignable = subprocess.run(['ping', '-c1', '-W1', adresse],
-                                   capture_output=True, timeout=5,
-                                   check=False).returncode == 0
-        verifier("moniteur joignable", joignable, adresse)
-    except adressage.AdresseIntrouvable as e:
-        verifier("moniteur configuré résolu", False, str(e))
+    if cfg.serie:
+        print("\nLiaison série")
+        port = Path(cfg.liaison.port_serie)
+        verifier("adaptateur USB-RS232 présent", port.exists(), str(port),
+                 explication="le brancher ; « mx800 liaison » liste ceux qui sont vus")
+        verifier("débit", True, f"{cfg.liaison.debit} bauds — le moniteur doit être sur "
+                                f"« Fix {cfg.liaison.debit} », port en « Sorti1 »")
+    else:
+        print("\nRéseau")
+        visibles = adressage.inventaire()
+        verifier("moniteurs Philips visibles", bool(visibles),
+                 f"{len(visibles)} sur eth0")
+        try:
+            adresse = adressage.resoudre(mac=cfg.moniteur.mac, ip=cfg.moniteur.ip)
+            verifier("moniteur configuré résolu", True, adresse)
+            joignable = subprocess.run(['ping', '-c1', '-W1', adresse],
+                                       capture_output=True, timeout=5,
+                                       check=False).returncode == 0
+            verifier("moniteur joignable", joignable, adresse)
+        except adressage.AdresseIntrouvable as e:
+            verifier("moniteur configuré résolu", False, str(e))
 
     print("\nService")
     etat, origine = _etat(cfg, args.port)
@@ -541,6 +633,10 @@ def cmd_diagnostiquer(args, cfg) -> int:
         verifier("enregistrement en cours", bool(etat.get('productif')),
                  etat.get('intervention') or 'aucune intervention', bloquant=False)
         verifier("aucune alerte", not etat.get('alerte'), etat.get('alerte') or '')
+        if cfg.serie:
+            rejets = etat.get('compteurs', {}).get('trames_serie_rejetees', 0)
+            verifier("trames série intactes", rejets == 0, f"{rejets} rejetée(s)",
+                     bloquant=False, explication="câble, débit ou masse à vérifier")
 
     print()
     if problemes:
@@ -600,6 +696,16 @@ def principal(argv=None) -> int:
     p.add_argument('--forcer', action='store_true',
                    help="changer même pendant une intervention")
     p.set_defaults(fonction=cmd_salle)
+
+    p = sous.add_parser('liaison', help="voir ou changer la liaison : réseau ou port série")
+    p.add_argument('genre', nargs='?', choices=('lan', 'serie'),
+                   help="lan : prise réseau eth0 ; serie : port MIB/RS232 par adaptateur USB")
+    p.add_argument('--port-serie', help="périphérique de l'adaptateur (défaut : celui qui est branché)")
+    p.add_argument('--debit', type=int, choices=(19200, 115200),
+                   help="débit du port série, comme sur le moniteur")
+    p.add_argument('--forcer', action='store_true',
+                   help="changer même pendant une intervention")
+    p.set_defaults(fonction=cmd_liaison)
 
     p = sous.add_parser('reseau', help="état du réseau, ou sa (re)configuration")
     p.add_argument('--configurer', action='store_true',

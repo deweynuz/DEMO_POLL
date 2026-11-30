@@ -15,14 +15,21 @@ IntelliVue MX800, pour la recherche clinique en anesthésie-réanimation
 est réservé au moniteur) :
 
 ```bash
-sudo apt update && sudo apt install -y git dnsmasq python3-pip sqlite3
+sudo apt update && sudo apt install -y git python3-pip sqlite3
 git clone https://github.com/deweynuz/DEMO_POLL.git ~/mx800 && cd ~/mx800
-./install.sh --configurer-reseau
+./install.sh
 ```
 
-`--configurer-reseau` (confirmation `OUI` exigée) met `eth0` en
-`192.168.100.1/24` et installe `dnsmasq` en `bootp-dynamic` pour servir une
-adresse au moniteur.
+Le script demande comment le Pi est relié au moniteur :
+
+- **réseau** (prise LAN du moniteur, bloc opératoire) : il propose de mettre
+  `eth0` en `192.168.100.1/24` et d'installer `dnsmasq` en `bootp-dynamic` pour
+  servir une adresse au moniteur (confirmation `OUI` exigée ; option
+  `--configurer-reseau` pour le faire sans question) ;
+- **série** (port MIB/RS232 par adaptateur USB-RS232, moniteur déjà relié au
+  réseau du service) : rien n'est touché côté réseau.
+
+On change de liaison ensuite sans réinstaller : `mx800 liaison lan | serie`.
 
 **Pi déjà en service** : `./install.sh` sans option. Le réseau est vérifié,
 jamais modifié — `eth0` et `dnsmasq` servent le BOOTP aux moniteurs cliniques.
@@ -47,6 +54,7 @@ mx800 interventions     # ce qui a été enregistré
 mx800 exporter CODE     # CSV d'une intervention
 mx800 copier            # tout copier sur une clé USB (exFAT), lisible sur Mac et Windows
 mx800 salle [NOM|auto]  # voir ou changer le nom de la salle
+mx800 liaison [lan|serie]  # voir ou changer la liaison : réseau ou port MIB/RS232
 mx800 reseau            # état du réseau ; --configurer pour (re)configurer eth0
 mx800 diagnostiquer     # pourquoi ça ne marche pas
 ```
@@ -79,7 +87,7 @@ outils/
   relire_courbes.py relecture HDF5 : calibration, complétude, tracé
   migrer.py         import de l'ancienne base
 deploiement/     unité systemd
-tests/           186 tests, dont les trames réelles capturées sur un MX800
+tests/           195 tests, dont les trames réelles capturées sur un MX800
 ```
 
 ## Principes de conception

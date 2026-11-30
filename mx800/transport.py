@@ -12,7 +12,7 @@ disponible. Le port MIB/RS232, lui, reste utilisable en parallèle.
 Source : PIPG rév. G.0, « Transport Protocols for the MIB/RS232 Interface »,
 p. 30-31 (Fixed Baudrate Protocol). Le tramage est vérifié contre les deux
 exemples chiffrés du guide (p. 31, repris dans tests/test_transport.py).
-Il n'a PAS encore été essayé sur un moniteur.
+Essayé sur un MX800 le 30/11/2026 (numerics et courbes, 115 200 bauds).
 
 Le protocole AutoSpeed (IrDA, p. 32) n'est pas implémenté : le moniteur doit
 être réglé sur « Fix 115200 » ou « Fix 19200 » (p. 22).

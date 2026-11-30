@@ -96,3 +96,96 @@ def test_salle_refusee_pendant_une_intervention(pi, capsys):
     assert lancer(f, 'salle', 'Bloc 4', '--forcer') == 0
     assert K.charger(f).site.salle == 'Bloc 4'
 
+
+
+# ─── liaison : réseau ou port série ─────────────────────────────────────────
+
+def test_liaison_passe_en_serie(pi, capsys):
+    """Section [liaison] absente au départ : elle est ajoutée, le reste est gardé."""
+    f, redemarrages = pi
+    assert lancer(f, 'liaison', 'serie', '--port-serie', '/dev/ttyUSB7') == 0
+    cfg = K.charger(f)
+    assert cfg.serie and cfg.liaison.port_serie == '/dev/ttyUSB7'
+    assert cfg.liaison.debit == 115200
+    assert cfg.acquisition.mtu == 1000          # maximum sur MIB/RS232
+    assert redemarrages == [1]
+    texte = f.read_text()
+    assert '# salle vide = celle qu\'annonce le moniteur' in texte
+    assert 'debit = 115200' in texte            # entier, pas chaîne
+    assert 'Fix 115200' in capsys.readouterr().out
+
+
+def test_liaison_retour_au_reseau(pi):
+    f, redemarrages = pi
+    assert lancer(f, 'liaison', 'serie', '--port-serie', '/dev/ttyUSB7', '--debit', '19200') == 0
+    assert K.charger(f).liaison.debit == 19200
+    assert lancer(f, 'liaison', 'lan') == 0
+    cfg = K.charger(f)
+    assert not cfg.serie and cfg.acquisition.mtu == 1364
+    # le port et le débit restent en mémoire pour le prochain passage en série
+    assert cfg.liaison.port_serie == '/dev/ttyUSB7' and cfg.liaison.debit == 19200
+    assert redemarrages == [1, 1]
+
+
+def test_liaison_serie_leve_l_epinglage_par_mac(tmp_path, monkeypatch, capsys):
+    f = tmp_path / 'config.toml'
+    f.write_text(CONFIG.format(donnees=tmp_path / 'pi').replace(
+        'mac = ""', 'mac = "00:09:fb:00:00:01"'))
+    monkeypatch.setattr(R, 'redemarrer_service', lambda: True)
+    assert lancer(f, 'liaison', 'serie', '--port-serie', '/dev/ttyUSB0') == 0
+    assert K.charger(f).moniteur.mac == ''
+    assert 'épinglage' in capsys.readouterr().out
+
+
+def test_liaison_sans_argument_ne_change_rien(pi, capsys):
+    f, redemarrages = pi
+    avant = f.read_text()
+    assert lancer(f, 'liaison') == 0
+    assert f.read_text() == avant and redemarrages == []
+    sortie = capsys.readouterr().out
+    assert 'réseau' in sortie and 'mx800 liaison serie' in sortie
+
+
+def test_liaison_refusee_pendant_une_intervention(pi, capsys):
+    f, redemarrages = pi
+    cfg = K.charger(f)
+    b = B.Base(cfg.base)
+    b.ouvrir_intervention('HEGP-S3B3-2026-0001', site='HEGP', salle='S3B3')
+    b.fermer()
+    avant = f.read_text()
+    assert lancer(f, 'liaison', 'serie', '--port-serie', '/dev/ttyUSB0') == 1
+    assert f.read_text() == avant and redemarrages == []
+    assert 'en cours' in capsys.readouterr().out
+    assert lancer(f, 'liaison', 'serie', '--port-serie', '/dev/ttyUSB0', '--forcer') == 0
+
+
+def test_liaison_serie_choisit_le_seul_adaptateur_branche(pi, monkeypatch):
+    f, _ = pi
+    monkeypatch.setattr(R, 'ports_serie', lambda: ['/dev/serial/by-id/usb-FTDI_TEST-if00'])
+    assert lancer(f, 'liaison', 'serie') == 0
+    assert K.charger(f).liaison.port_serie == '/dev/serial/by-id/usb-FTDI_TEST-if00'
+
+
+def test_liaison_serie_plusieurs_adaptateurs_il_faut_choisir(pi, monkeypatch, capsys):
+    f, redemarrages = pi
+    monkeypatch.setattr(R, 'ports_serie', lambda: ['/dev/ttyUSB0', '/dev/ttyUSB1'])
+    avant = f.read_text()
+    assert lancer(f, 'liaison', 'serie') == 1
+    assert f.read_text() == avant and redemarrages == []
+    assert '--port-serie' in capsys.readouterr().out
+
+
+def test_ports_serie_prefere_le_nom_stable(tmp_path):
+    (tmp_path / 'ttyUSB0').touch()
+    assert R.ports_serie(tmp_path) == [str(tmp_path / 'ttyUSB0')]
+    (tmp_path / 'serial' / 'by-id').mkdir(parents=True)
+    (tmp_path / 'serial' / 'by-id' / 'usb-FTDI_X-if00-port0').touch()
+    assert R.ports_serie(tmp_path) == [str(tmp_path / 'serial' / 'by-id' / 'usb-FTDI_X-if00-port0')]
+
+
+def test_regler_liaison_refuse_un_debit_inconnu(pi):
+    f, _ = pi
+    avant = f.read_text()
+    with pytest.raises(R.ErreurReglage):
+        R.regler_liaison(f, 'serie', debit=9600)
+    assert f.read_text() == avant

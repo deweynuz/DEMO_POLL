@@ -1,5 +1,6 @@
 """
-Réglages modifiables après l'installation : nom de la salle, réseau moniteur.
+Réglages modifiables après l'installation : nom de la salle, liaison avec le
+moniteur (réseau ou port série), réseau moniteur.
 
 Ces commandes modifient la configuration du Pi, pas les données. Elles ne
 font rien pendant une intervention sans qu'on le leur demande explicitement :
@@ -26,9 +27,14 @@ class ErreurReglage(Exception):
     """Échec dont le message dit quoi faire."""
 
 
-def modifier_toml(texte: str, valeurs: dict[tuple[str, str], str]) -> str:
+def _toml(valeur) -> str:
+    """Une chaîne est écrite entre guillemets, un entier tel quel."""
+    return str(valeur) if isinstance(valeur, int) else f'"{valeur}"'
+
+
+def modifier_toml(texte: str, valeurs: dict[tuple[str, str], str | int]) -> str:
     """
-    Remplace des valeurs de type chaîne dans un TOML en conservant tout le
+    Remplace des valeurs (chaînes ou entiers) dans un TOML en conservant tout le
     reste — commentaires compris, qui sont la documentation du fichier.
     `valeurs` : {(section, clé): valeur}. Une clé absente est ajoutée en tête
     de sa section ; une section absente est une erreur.
@@ -46,12 +52,12 @@ def modifier_toml(texte: str, valeurs: dict[tuple[str, str], str]) -> str:
         m = re.match(r'(\s*)([A-Za-z0-9_]+)(\s*=\s*)', ligne)
         if m and (section, m.group(2)) in restantes:
             valeur = restantes.pop((section, m.group(2)))
-            lignes[n] = f'{m.group(1)}{m.group(2)}{m.group(3)}"{valeur}"'
+            lignes[n] = f'{m.group(1)}{m.group(2)}{m.group(3)}{_toml(valeur)}'
     for (section, cle), valeur in sorted(restantes.items(),
                                          key=lambda e: -entetes.get(e[0][0], -1)):
         if section not in entetes:
             raise ErreurReglage(f"section [{section}] absente de la configuration")
-        lignes.insert(entetes[section] + 1, f'{cle} = "{valeur}"')
+        lignes.insert(entetes[section] + 1, f'{cle} = {_toml(valeur)}')
     return '\n'.join(lignes) + '\n'
 
 
@@ -102,6 +108,60 @@ def regler_salle(chemin_config: Path, nom: str) -> str:
                             "chiffres, espace, point, tiret")
     texte = chemin_config.read_text(encoding='utf-8')
     nouveau = modifier_toml(texte, {('site', 'salle'): nom, ('moniteur', 'bed_label'): ''})
+    ecrire_config(chemin_config, nouveau)
+    return nouveau
+
+
+# ─── liaison avec le moniteur ───────────────────────────────────────────────
+
+def ports_serie(racine: Path = Path('/dev')) -> list[str]:
+    """
+    Adaptateurs USB-série branchés. On préfère le nom de /dev/serial/by-id :
+    il désigne l'adaptateur lui-même et ne change pas, alors que ttyUSB0 peut
+    devenir ttyUSB1 selon l'ordre de branchement.
+    """
+    par_id = sorted(str(p) for p in (racine / 'serial' / 'by-id').glob('*'))
+    if par_id:
+        return par_id
+    return sorted(str(p) for motif in ('ttyUSB*', 'ttyACM*') for p in racine.glob(motif))
+
+
+def regler_liaison(chemin_config: Path, genre: str, *, port_serie: str = '',
+                   debit: int = 0) -> str:
+    """
+    genre = 'lan' ou 'serie'. Bascule tout ce qui va avec :
+
+    - série : le MTU est ramené à 1000 (maximum sur MIB/RS232, PIPG p. 71) et
+      l'épinglage par MAC/IP est levé — il n'a pas de sens sur un câble ;
+    - LAN : le MTU remonte à 1364.
+
+    port_serie et debit vides : on garde ceux de la configuration.
+    """
+    if genre not in ('lan', 'serie'):
+        raise ErreurReglage("liaison inconnue : « lan » ou « serie »")
+    if debit and debit not in (19200, 115200):
+        raise ErreurReglage("débit invalide : 19200 ou 115200, comme sur le moniteur")
+    texte = chemin_config.read_text(encoding='utf-8')
+    actuelle = K.charger(chemin_config)
+    if not re.search(r'^\s*\[liaison\]', texte, flags=re.M):
+        # Configuration antérieure à la liaison série : on ajoute la section.
+        texte = texte.rstrip('\n') + '\n\n[liaison]\n'
+    valeurs: dict[tuple[str, str], str | int] = {
+        ('liaison', 'type'): genre,
+        ('liaison', 'port_serie'): port_serie or actuelle.liaison.port_serie,
+        ('liaison', 'debit'): debit or actuelle.liaison.debit,
+    }
+    if genre == 'serie':
+        valeurs[('acquisition', 'mtu')] = min(actuelle.acquisition.mtu, 1000)
+        if actuelle.moniteur.mac:
+            valeurs[('moniteur', 'mac')] = ''
+        if actuelle.moniteur.ip:
+            valeurs[('moniteur', 'ip')] = ''
+    else:
+        valeurs[('acquisition', 'mtu')] = 1364
+    if not re.search(r'^\s*\[acquisition\]', texte, flags=re.M):
+        texte = texte.rstrip('\n') + '\n\n[acquisition]\n'
+    nouveau = modifier_toml(texte, valeurs)
     ecrire_config(chemin_config, nouveau)
     return nouveau
 
