@@ -161,9 +161,18 @@ if h5py_ok; then
 else
     if python3 -c 'import h5py' 2>/dev/null; then
         avert "h5py s'importe mais ne fonctionne pas : $(python3 -c 'import h5py; print(getattr(h5py, "__file__", None) or list(h5py.__path__))' 2>/dev/null)"
-        # Copie pip défectueuse dans ~/.local : elle masquerait le paquet système.
-        pip uninstall -y h5py --break-system-packages -q 2>/dev/null || true
     fi
+    # Copies pip dans ~/.local : elles masquent les paquets système. numpy
+    # aussi — une numpy pip plus récente casse le h5py d'apt, compilé contre
+    # la numpy d'apt.
+    for paquet in h5py numpy; do
+        # find_spec localise le paquet SANS l'importer : une copie qui plante
+        # à l'import est trouvée aussi.
+        if python3 -c "import importlib.util as u, sys; s = u.find_spec('$paquet'); sys.exit(0 if s and '/.local/' in (s.origin or str(list(s.submodule_search_locations or []))) else 1)" 2>/dev/null; then
+            avert "copie pip de $paquet dans ~/.local retirée au profit du paquet système"
+            pip uninstall -y "$paquet" --break-system-packages -q 2>/dev/null || true
+        fi
+    done
     # Paquets Debian précompilés pour ARM : rien à compiler, rien à télécharger de pip.
     info "installation de python3-h5py et python3-numpy (apt)"
     sudo apt-get install -y -q python3-h5py python3-numpy >/dev/null 2>&1 \
