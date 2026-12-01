@@ -31,7 +31,9 @@ COURBES=""; ONDES=""
 # Sélections types. ABP et ART désignent la même pression artérielle sous deux
 # libellés : le moniteur n'en expose qu'un, selon son réglage. On demande les
 # deux, il retient celui qui existe.
-ONDES_STANDARD="NOM_ECG_ELEC_POTL_II,NOM_PLETH,NOM_PRESS_BLD_ART_ABP,NOM_PRESS_BLD_ART,NOM_AWAY_CO2"
+# L'EEG est la courbe du module BIS. Sans BIS branché, le moniteur ne la
+# retient pas et le module le note dans son journal, sans autre effet.
+ONDES_STANDARD="NOM_ECG_ELEC_POTL_II,NOM_PLETH,NOM_PRESS_BLD_ART_ABP,NOM_PRESS_BLD_ART,NOM_AWAY_CO2,NOM_EEG_ELEC_POTL_CRTX"
 ONDES_CARDIAQUE="$ONDES_STANDARD,NOM_PRESS_BLD_ART_PULM,NOM_PRESS_BLD_VEN_CENT"
 INTERACTIF=1; DEMARRER=1; CONFIGURER_RESEAU=0
 # Liaison avec le moniteur : lan (UDP sur eth0, bloc) ou serie (port MIB/RS232
@@ -487,7 +489,7 @@ if [ "$COURBES" = 1 ]; then
         echo
         echo "  Quelles courbes ?"
         echo
-        echo "    1) standard             ECG II, pléth, pression artérielle, CO2"
+        echo "    1) standard             ECG II, pléth, pression artérielle, CO2, EEG du BIS"
         echo "    2) chirurgie cardiaque  standard + artère pulmonaire + PVC"
         echo "    3) liste personnalisée"
         defaut=2
