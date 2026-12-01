@@ -131,6 +131,24 @@ def test_chaine_de_resultats_lies():
     assert r1.poll_number == r2.poll_number == r3.poll_number
 
 
+def test_mesures_composees_des_trames_reelles():
+    """
+    La PNI (et la PA, les ST) arrive en NuObsValueCmp, attribut 0x094B (p. 77).
+    Une constante fausse (0x0951) a fait perdre toute la PNI de l'intervention
+    HEGP-MON-785519-2026-0002 sans un message d'erreur.
+    """
+    assert C.NOM_ATTR_NU_CMPD_VAL_OBS == 0x094B
+    composes = []
+    for i in (1, 2):
+        for objet in D.decoder_resultat_poll(lire(f'poll_result_nu_{i}.bin')).objets:
+            if C.NOM_ATTR_NU_CMPD_VAL_OBS in objet.attributs:
+                composes += D.decoder_valeurs_numeriques_composees(
+                    objet.attributs[C.NOM_ATTR_NU_CMPD_VAL_OBS])
+    physio = {v.physio_id for v in composes}
+    assert {0x4A05, 0x4A06, 0x4A07} <= physio, "PNI sys/dia/moy absente"
+    assert 0x4A17 in physio, "PA moyenne absente"
+
+
 def test_abs_time_stamp_non_supporte():
     """p. 62 : tous les champs à 0xff sur ce moniteur."""
     for i in (1, 2, 3):

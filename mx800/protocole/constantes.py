@@ -105,6 +105,10 @@ NOM_ATTR_MODE_OP             = 0x0946   # 2374   mode opératoire du moniteur, p
 NOM_ATTR_TIME_ABS            = 0x0987   # 2439   « Date and Time »        p. 62
 NOM_ATTR_TIME_REL            = 0x098F   # 2447   « Relative Time »        p. 62
 NOM_ATTR_SA_SPECN            = 0x096D   # 2413   SaSpec                   p. 83
+NOM_ATTR_NU_VAL_OBS          = 0x0950   # 2384   NuObsValue               p. 76
+# NuObsValueCmp : PNI et PA (sys/dia/moy), segments ST. Vérifié sur la trame
+# réelle poll_result_nu_1.bin (attribut de 34 octets = 3 NuObsValue).
+NOM_ATTR_NU_CMPD_VAL_OBS     = 0x094B   # 2379   NuObsValueCmp            p. 77
 NOM_ATTR_SA_VAL_OBS          = 0x096E   # 2414   SaObsValue               p. 87
 NOM_ATTR_SA_CMPD_VAL_OBS     = 0x0967   # 2407   SaObsValueCmp            p. 88
 NOM_ATTR_SCALE_SPECN_I16     = 0x096F   # 2415   ScaleRangeSpec16         p. 86

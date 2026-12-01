@@ -71,6 +71,11 @@ class Acquisition:
     intervention_auto: bool = True
     #: refuser d'enregistrer quand le moniteur est en mode démonstration
     refuser_mode_demo: bool = True
+    #: une admission n'ouvre l'intervention qu'après ce nombre de secondes de
+    #: mesures valides (0 = tout de suite). Les données de l'attente sont
+    #: conservées et versées dans l'intervention à son ouverture. Évite les
+    #: interventions fantômes : dossier resté admis sur un moniteur sans patient.
+    duree_min_donnees_valides_s: float = 60.0
 
 
 @dataclass
@@ -142,7 +147,8 @@ _SECTIONS = {
                      'appairage_auto'},
     'liaison':      {'type', 'port_serie', 'debit'},
     'acquisition':  {'periode_numerics_s', 'periode_demographiques_s', 'courbes',
-                     'ondes', 'mtu', 'intervention_auto', 'refuser_mode_demo'},
+                     'ondes', 'mtu', 'intervention_auto', 'refuser_mode_demo',
+                     'duree_min_donnees_valides_s'},
     'surveillance': {'silence_donnees_s', 'echecs_avant_alerte', 'seuil_disque_mo',
                      'backoff_min_s', 'backoff_max_s'},
     'stockage':     {'chemin', 'uuid', 'marqueur', 'identites'},
@@ -280,7 +286,9 @@ def valider(brut: dict) -> Configuration:
             courbes=bool(acq.get('courbes', False)),
             ondes=list(liste), mtu=mtu,
             intervention_auto=bool(acq.get('intervention_auto', True)),
-            refuser_mode_demo=bool(acq.get('refuser_mode_demo', True))),
+            refuser_mode_demo=bool(acq.get('refuser_mode_demo', True)),
+            duree_min_donnees_valides_s=float(
+                acq.get('duree_min_donnees_valides_s', 60.0))),
         surveillance=Surveillance(
             silence_donnees_s=float(silence),
             echecs_avant_alerte=int(sur.get('echecs_avant_alerte', 3)),

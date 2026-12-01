@@ -39,6 +39,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from mx800 import config as K
+from mx800.protocole import parametres as P
 from mx800.stockage import base as B
 
 FORMATS_CLE = ('exfat', 'vfat', 'ntfs')
@@ -57,14 +58,15 @@ Un dossier par intervention, nommé par son code de recherche :
                       paramètre. Horodatage en UTC. S'ouvre dans Excel, R, Python.
   <CODE>.db           extrait SQLite complet : toutes les mesures (y compris les
                       invalides, avec leur état), les lacunes d'acquisition, les
-                      sessions et les événements. S'ouvre avec DB Browser for
-                      SQLite, ou sqlite3.
+                      sessions et les événements, et l'identité du patient (table
+                      `patient` : ID, nom, prénom, date de naissance) sauf copie
+                      --anonyme. S'ouvre avec DB Browser for SQLite, ou sqlite3.
   <CODE>_<date>.h5    courbes (HDF5), échantillons bruts et calibration.
                       S'ouvre avec HDFView, h5py (Python) ou MATLAB.
   empreintes.sha256   empreintes SHA-256 des fichiers ci-dessus.
 
-identites.csv, s'il est présent, relie les codes de recherche aux patients :
-ce sont des données de santé nominatives.
+identites.csv relie les codes de recherche aux patients. Avec la table
+`patient` des extraits, ce sont des données de santé nominatives.
 """
 
 
@@ -105,11 +107,16 @@ def ecrire_csv_large(conn: sqlite3.Connection, intervention_id: int, destination
     """
     condition = "" if invalides else " AND valide = 1"
     noms: set[str] = set()
+    libelles: dict[int, str] = {}       # un libellé par physio_id, avec son unité
     par_instant: dict[str, dict[str, float]] = {}
-    for ts, physio, parametre, valeur in conn.execute(
-            f"SELECT ts_utc, physio_id, parametre, valeur FROM mesures "
+    for ts, physio, parametre, valeur, unite in conn.execute(
+            f"SELECT ts_utc, physio_id, parametre, valeur, unite FROM mesures "
             f"WHERE intervention_id = ?{condition} ORDER BY ts_utc", (intervention_id,)):
-        nom = parametre or f"PHYSIO_{physio:04X}"
+        nom = libelles.get(physio)
+        if nom is None:
+            nom = libelles[physio] = (P.libelle_export(physio, unite)
+                                      if physio in P.CATALOGUE
+                                      else (parametre or f"PHYSIO_{physio:04X}"))
         noms.add(nom)
         par_instant.setdefault(ts, {})[nom] = valeur
     colonnes = sorted(noms)
@@ -227,8 +234,44 @@ def _lire_manifeste(dossier: Path) -> dict[str, str]:
     return empreintes
 
 
+def ajouter_identite(cfg: K.Configuration, code: str, extrait: Path) -> bool:
+    """
+    Joint l'identité du patient à l'extrait, dans une table `patient` (une
+    ligne). Décision de l'utilisateur (01/12/2026) : usage local, l'identité
+    voyage avec les données. `mx800 copier --anonyme` l'omet.
+    """
+    if not cfg.base_identites.exists():
+        return False
+    source = sqlite3.connect(f'file:{cfg.base_identites}?mode=ro', uri=True)
+    source.row_factory = sqlite3.Row
+    try:
+        colonnes = {r[1] for r in source.execute("PRAGMA table_info(identites)")}
+        ligne = source.execute("SELECT * FROM identites WHERE code_recherche=?",
+                               (code,)).fetchone()
+    finally:
+        source.close()
+    if ligne is None:
+        return False
+    champs = ['code_recherche', 'patient_id', 'nom', 'prenom', 'date_naissance',
+              'sexe', 'type_patient', 'admis_utc']
+    valeurs = [ligne[c] if c in colonnes else None for c in champs]
+    conn = sqlite3.connect(extrait, isolation_level=None)
+    try:
+        conn.executescript(
+            "BEGIN;DROP TABLE IF EXISTS patient;"
+            "CREATE TABLE patient (code_recherche TEXT PRIMARY KEY, patient_id TEXT, "
+            "nom TEXT, prenom TEXT, date_naissance TEXT, sexe TEXT, type_patient TEXT, "
+            "admis_utc TEXT);COMMIT;")
+        conn.execute(f"INSERT INTO patient ({','.join(champs)}) VALUES "
+                     f"({','.join('?' * len(champs))})", valeurs)
+    finally:
+        conn.close()
+    return True
+
+
 def copier_intervention(cfg: K.Configuration, conn: sqlite3.Connection, interv,
-                        racine: Path, *, fat32: bool = False) -> Copie:
+                        racine: Path, *, fat32: bool = False,
+                        nominatif: bool = False) -> Copie:
     """
     Pose une intervention sur la clé. N'efface rien, ne vérifie rien : la
     vérification est une étape séparée, faite après remontage.
@@ -270,6 +313,8 @@ def copier_intervention(cfg: K.Configuration, conn: sqlite3.Connection, interv,
     try:
         ecrire_csv_large(conn, interv['id'], dossier / f"{nom_sur(code)}.csv")
         copie.comptes = ecrire_extrait(cfg.base, interv['id'], dossier / nom_extrait)
+        if nominatif:
+            ajouter_identite(cfg, code, dossier / nom_extrait)
         for nom in (f"{nom_sur(code)}.csv", nom_extrait):
             _synchroniser(dossier / nom)
             copie.empreintes[nom] = sha256_fichier(dossier / nom)
@@ -326,8 +371,8 @@ def ecrire_identites(cfg: K.Configuration, copies: list[Copie], racine: Path, si
     if not cfg.base_identites.exists():
         return 0
     destination = racine / DOSSIER_RACINE / nom_sur(site) / 'identites.csv'
-    champs = ['code_recherche', 'patient_id', 'nom', 'prenom', 'sexe', 'type_patient',
-              'admis_utc']
+    champs = ['code_recherche', 'patient_id', 'nom', 'prenom', 'date_naissance', 'sexe',
+              'type_patient', 'admis_utc']
     lignes: dict[str, dict] = {}
     if destination.is_file():
         with open(destination, newline='', encoding='utf-8') as f:
@@ -339,7 +384,7 @@ def ecrire_identites(cfg: K.Configuration, copies: list[Copie], racine: Path, si
             l = conn.execute("SELECT * FROM identites WHERE code_recherche=?",
                              (copie.code,)).fetchone()
             if l:
-                lignes[copie.code] = {c: l[c] for c in champs}
+                lignes[copie.code] = {c: (l[c] if c in l.keys() else '') for c in champs}
     finally:
         conn.close()
     destination.parent.mkdir(parents=True, exist_ok=True)

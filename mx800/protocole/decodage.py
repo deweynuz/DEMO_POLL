@@ -42,7 +42,9 @@ def decoder_float(brut: int) -> float | None:
         mantisse -= 0x1000000
     if exposant & 0x80:                     # complément à deux sur 8 bits
         exposant -= 0x100
-    return mantisse * (10.0 ** exposant)
+    # Arrondi au nombre de décimales que porte l'exposant : 983 × 10^-1 vaut
+    # 98.30000000000001 en flottant binaire, et s'écrivait tel quel en base.
+    return round(mantisse * (10.0 ** exposant), max(0, -exposant))
 
 
 def decoder_chaine(donnees: bytes, offset: int = 0) -> str:
@@ -73,6 +75,24 @@ def decoder_temps_absolu(donnees: bytes) -> str | None:
                 f"{int(h[14:16]):02d}0000")
     except ValueError:
         return None
+
+
+def decoder_date_bcd(donnees: bytes) -> str:
+    """
+    Date seule d'un AbsoluteTime (date de naissance). Les 4 derniers octets
+    (heure) peuvent valoir 0xff sur une date de naissance : on ne lit que les
+    4 premiers. Renvoie 'AAAA-MM-JJ', ou '' si absente ou illisible.
+    """
+    if len(donnees) < 4 or donnees[:4] == b'\xff' * 4:
+        return ''
+    h = donnees[:4].hex()
+    try:
+        annee, mois, jour = int(h[0:4]), int(h[4:6]), int(h[6:8])
+    except ValueError:
+        return ''
+    if not (1 <= mois <= 12 and 1 <= jour <= 31):
+        return ''
+    return f"{annee:04d}-{mois:02d}-{jour:02d}"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -598,7 +618,9 @@ def decoder_demographiques(attributs: dict[int, bytes]) -> Demographiques:
     d.prenom = texte(C.NOM_ATTR_PT_NAME_GIVEN)
     d.sexe = entier(C.NOM_ATTR_PT_SEX)
     d.type_patient = entier(C.NOM_ATTR_PT_TYPE)
-    d.naissance = texte(C.NOM_ATTR_PT_DOB)
+    # AbsoluteTime BCD (p. 37), et non une chaîne : la lire comme texte
+    # donnait des octets sans sens. On n'en garde que la date.
+    d.naissance = decoder_date_bcd(attributs.get(C.NOM_ATTR_PT_DOB) or b'')
     d.taille_cm = flottant(C.NOM_ATTR_PT_HEIGHT)
     d.poids_kg = flottant(C.NOM_ATTR_PT_WEIGHT)
     return d

@@ -42,6 +42,7 @@ bed_label = "SALLE1"
 [acquisition]
 periode_numerics_s = 0.5
 mtu = 1364
+duree_min_donnees_valides_s = 0
 [surveillance]
 silence_donnees_s = 5.0
 echecs_avant_alerte = 2
@@ -208,6 +209,20 @@ def test_acquisition_nominale(acquisition):
     rapporteur.ecrire()
     assert rapporteur.etat.productif
     assert rapporteur.etat.compteurs.lignes_ecrites == len(lignes)
+
+
+def test_pressions_composees_enregistrees(acquisition):
+    """PNI et PA arrivent en mesures composées : elles doivent être en base."""
+    port = port_libre()
+    sim, _ = lancer_simulateur(port)
+    acq, base, _ = acquisition(port)
+    assert pomper(acq, 6.0, lambda: acq.machine.etat is Etat.ASSOCIE)
+    acq.demarrer_intervention('TEST-PNI')
+    assert pomper(acq, 8.0, lambda: base.conn.execute(
+        "SELECT count(*) FROM mesures WHERE parametre='NBPm'").fetchone()[0] > 0)
+    noms = {r[0] for r in base.conn.execute(
+        "SELECT DISTINCT parametre FROM mesures WHERE valide=1")}
+    assert {'NBPs', 'NBPd', 'NBPm', 'ABPs', 'ABPd', 'ABPm'} <= noms, noms
 
 
 def test_mds_create_toujours_confirme(acquisition):

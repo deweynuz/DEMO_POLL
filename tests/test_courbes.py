@@ -196,3 +196,60 @@ def test_perte_des_courbes_ne_fait_pas_tomber_les_numerics(acquisition):
     assert base.conn.execute(
         "SELECT count(*) FROM mesures").fetchone()[0] > mesures_avant, \
         "les numerics doivent continuer après la coupure des courbes"
+
+
+# ─── reprise des courbes ────────────────────────────────────────────────────
+# Le 01/12/2026, l'intervention HEGP-MON-785519-2026-0002 (5 h, BIS et SpO2
+# branchés) n'a produit AUCUN fichier de courbes : le service s'était arrêté à
+# l'ouverture, puis avait repris l'intervention sans jamais rouvrir les courbes.
+
+def _fichiers(base):
+    return base.conn.execute("SELECT * FROM fichiers_courbes ORDER BY id").fetchall()
+
+
+def test_courbes_rouvertes_apres_perte_d_association(acquisition):
+    port = port_libre()
+    sim, _ = lancer_simulateur(port, pannes=Pannes(abort_apres_s=2.5))
+    acq, base, _ = _demarrer(acquisition, port)
+    assert acq.ecrivain_courbes is not None
+    assert pomper(acq, 8.0, lambda: acq.machine.etat is Etat.DECONNECTE)
+    assert acq.ecrivain_courbes is None, "le fichier doit être clos à la coupure"
+
+    assert pomper(acq, 25.0, lambda: acq.ecrivain_courbes is not None), \
+        "les courbes n'ont pas été rouvertes après la réassociation"
+    pomper(acq, 1.5)
+    acq.arreter_intervention()
+    fichiers = _fichiers(base)
+    assert len(fichiers) >= 2, [dict(f) for f in fichiers]
+    assert len({f['chemin'] for f in fichiers}) == len(fichiers), "un fichier par ouverture"
+
+
+def test_courbes_reprises_apres_redemarrage_du_service(acquisition):
+    port = port_libre()
+    sim, _ = lancer_simulateur(port)
+    acq, base, _ = _demarrer(acquisition, port, code='REPRISE-0001')
+    pomper(acq, 1.5)
+    acq.fermer('arrêt du service')           # l'intervention reste ouverte
+
+    acq2, base2, _ = acquisition(port, **AVEC_COURBES)
+    assert acq2.code_intervention == 'REPRISE-0001', "intervention non reprise"
+    assert pomper(acq2, 10.0, lambda: acq2.ecrivain_courbes is not None), \
+        "redémarrage : les courbes de l'intervention reprise doivent repartir"
+
+
+def test_echec_d_ouverture_des_courbes_ne_fait_pas_tomber_le_service(acquisition, monkeypatch):
+    from mx800 import acquisition as ACQ
+
+    def en_panne(*a, **k):
+        raise OSError("Unable to create file (unable to lock file)")
+    monkeypatch.setattr(ACQ, 'EcrivainCourbes', en_panne)
+
+    port = port_libre()
+    sim, _ = lancer_simulateur(port)
+    acq, base, rapporteur = _demarrer(acquisition, port)      # ne lève pas
+    assert acq.ecrivain_courbes is None
+    assert pomper(acq, 8.0, lambda: acq.machine.etat is Etat.ACQUISITION), \
+        "les numerics doivent continuer"
+    lacunes = [l['type'] for l in base.conn.execute("SELECT type FROM lacunes")]
+    assert 'courbes_indisponibles' in lacunes
+    assert 'courbes indisponibles' in (rapporteur.etat.alerte or '')

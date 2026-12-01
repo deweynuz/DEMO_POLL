@@ -231,8 +231,9 @@ def cmd_exporter(args, cfg) -> int:
         ligne = identites.execute("SELECT * FROM identites WHERE code_recherche=?",
                                   (args.code,)).fetchone()
         if ligne:
-            print(f"{ORANGE}  IDENTITÉ : {ligne['nom']} {ligne['prenom']} "
-                  f"(ID {ligne['patient_id']}){NORMAL}")
+            ddn = ligne['date_naissance'] if 'date_naissance' in ligne.keys() else None
+            print(f"{ORANGE}  IDENTITÉ : {ligne['nom']} {ligne['prenom']}"
+                  f"{f', née/né le {ddn}' if ddn else ''} (ID {ligne['patient_id']}){NORMAL}")
             print(f"{ORANGE}  Ce fichier contient des données de santé nominatives.{NORMAL}")
         identites.close()
 
@@ -329,10 +330,11 @@ def cmd_copier(args, cfg) -> int:
         copies = []
         for interv in a_copier:
             c = X.copier_intervention(cfg, conn, interv, racine,
-                                      fat32=bool(cle and cle.format == 'vfat'))
+                                      fat32=bool(cle and cle.format == 'vfat'),
+                                      nominatif=not args.anonyme)
             copies.append(c)
         valables = [c for c in copies if not c.erreur]
-        if args.nominatif and valables:
+        if not args.anonyme and valables:
             n = X.ecrire_identites(cfg, valables, racine, cfg.site.nom)
             print(f"{ORANGE}  identites.csv : {n} patient(s) — la clé contient des "
                   f"données de santé nominatives{NORMAL}")
@@ -687,8 +689,11 @@ def principal(argv=None) -> int:
                                   "défaut : la clé USB branchée")
     p.add_argument('--supprimer', action='store_true',
                    help="retirer du Pi les mesures et courbes relues à l'identique sur la clé")
-    p.add_argument('--nominatif', action='store_true',
-                   help="joindre identites.csv, le lien code <-> patient (données de santé)")
+    # Par défaut l'identité accompagne les données (usage local, décision du
+    # 01/12/2026). --nominatif reste accepté pour les scripts existants.
+    p.add_argument('--anonyme', action='store_true',
+                   help="ne joindre ni identites.csv ni la table patient des extraits")
+    p.add_argument('--nominatif', action='store_true', help=argparse.SUPPRESS)
     p.set_defaults(fonction=cmd_copier)
 
     p = sous.add_parser('salle', help="voir ou changer le nom de la salle")

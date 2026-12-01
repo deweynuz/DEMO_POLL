@@ -737,6 +737,45 @@ def parametre(designation: int | str) -> Parametre | None:
     return PAR_NOM.get(designation)
 
 
+#: Libellés de colonne pour les exports, là où le nom court ne dit pas d'où
+#: vient la mesure. La base garde les noms courts du catalogue.
+LIBELLES_EXPORT: dict[int, str] = {
+    0x480A: 'Pouls',
+    0x4822: 'Pouls_SpO2',          # NOM_PLETH_PULS_RATE : pléthysmographie
+    0xF0E5: 'Pouls_PNI',           # NOM_PRESS_BLD_NONINV_PULS_RATE : brassard
+    0x4BC8: 'SpO2_gauche',         # NOM_PULS_OXIM_SAT_O2_ART_LEFT
+    0x4BCC: 'SpO2_droite',         # NOM_PULS_OXIM_SAT_O2_ART_RIGHT
+    0xF08B: 'Perf_droite',         # NOM_PULS_OXIM_PERF_REL_RIGHT
+}
+
+#: Symboles d'unité, en ASCII pour qu'Excel les ouvre sans les déformer.
+SYMBOLES_UNITE: dict[str, str] = {
+    'NOM_DIM_PERCENT': '%', 'NOM_DIM_MILLI_M': 'mm', 'NOM_DIM_MILLI_L_PER_M_SQ': 'mL/m2',
+    'NOM_DIM_MILLI_L': 'mL', 'NOM_DIM_MILLI_G_PER_L': 'mg/L', 'NOM_DIM_X_G_PER_DL': 'g/dL',
+    'NOM_DIM_MILLI_G_PER_DL': 'mg/dL', 'NOM_DIM_PICO_G_PER_ML': 'pg/mL', 'NOM_DIM_SEC': 's',
+    'NOM_DIM_MILLI_SEC': 'ms', 'NOM_DIM_HZ': 'Hz', 'NOM_DIM_BEAT_PER_MIN': 'bpm',
+    'NOM_DIM_RESP_PER_MIN': '/min', 'NOM_DIM_X_L_PER_MIN_PER_M_SQ': 'L/min/m2',
+    'NOM_DIM_X_L_PER_MIN': 'L/min', 'NOM_DIM_MILLI_L_PER_KG': 'mL/kg', 'NOM_DIM_MMHG': 'mmHg',
+    'NOM_DIM_MILLI_BAR': 'mbar', 'NOM_DIM_X_DYNE_PER_SEC_PER_CM5': 'dyn.s/cm5',
+    'NOM_DIM_MILLI_VOLT': 'mV', 'NOM_DIM_MICRO_VOLT': 'uV', 'NOM_DIM_X_OHM': 'ohm',
+    'NOM_DIM_MILLI_MOLE_PER_L': 'mmol/L', 'NOM_DIM_DEGC': 'degC', 'NOM_DIM_DECIBEL': 'dB',
+}
+_DIM_PAR_CODE: dict[int, str] = {p.unite: p.unite_nom for p in CATALOGUE.values()
+                                 if p.unite and p.unite_nom}
+
+
+def symbole_unite(unit_code: int | None) -> str:
+    """'' pour une grandeur sans dimension ou une unité inconnue."""
+    return SYMBOLES_UNITE.get(_DIM_PAR_CODE.get(unit_code or 0, ''), '')
+
+
+def libelle_export(physio_id: int, unit_code: int | None = None) -> str:
+    """Nom de colonne d'export : « Pouls_PNI (bpm) », « SpO2 (%) », « BIS »."""
+    nom = LIBELLES_EXPORT.get(physio_id) or nom_court(physio_id)
+    symbole = symbole_unite(unit_code)
+    return f"{nom} ({symbole})" if symbole else nom
+
+
 def nom_court(physio_id: int) -> str:
     """
     Nom de colonne d'un paramètre. Un identifiant absent du catalogue reçoit un

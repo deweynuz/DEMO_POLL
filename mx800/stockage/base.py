@@ -185,6 +185,7 @@ CREATE TABLE identites (
     patient_id     TEXT,
     nom            TEXT,
     prenom         TEXT,
+    date_naissance TEXT,           -- AAAA-MM-JJ, telle qu'annoncée par le moniteur
     sexe           TEXT,
     type_patient   TEXT,
     admis_utc      TEXT,
@@ -378,19 +379,27 @@ class BaseIdentites:
             log.warning("permissions de %s non modifiables (%s) : la base "
                         "nominative n'est pas protégée par le système de fichiers",
                         self.chemin, e)
-        if self.conn.execute("PRAGMA user_version").fetchone()[0] == 0:
+        version = self.conn.execute("PRAGMA user_version").fetchone()[0]
+        if version == 0:
             self.conn.executescript("BEGIN;" + SCHEMA_IDENTITES +
-                                    "PRAGMA user_version=1;COMMIT;")
+                                    "PRAGMA user_version=2;COMMIT;")
+        elif version == 1:
+            # v2 : date de naissance. Migration en place, rien n'est perdu.
+            self.conn.executescript("BEGIN;ALTER TABLE identites ADD COLUMN "
+                                    "date_naissance TEXT;PRAGMA user_version=2;COMMIT;")
 
     def enregistrer(self, code_recherche: str, demographiques: dict):
         self.conn.execute(
-            "INSERT INTO identites (code_recherche, patient_id, nom, prenom, sexe, "
-            "type_patient, admis_utc, maj_utc) VALUES (?,?,?,?,?,?,?,?) "
+            "INSERT INTO identites (code_recherche, patient_id, nom, prenom, "
+            "date_naissance, sexe, type_patient, admis_utc, maj_utc) "
+            "VALUES (?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(code_recherche) DO UPDATE SET "
             "patient_id=excluded.patient_id, nom=excluded.nom, prenom=excluded.prenom, "
+            "date_naissance=excluded.date_naissance, "
             "sexe=excluded.sexe, type_patient=excluded.type_patient, maj_utc=excluded.maj_utc",
             (code_recherche, demographiques.get('patient_id'),
              demographiques.get('nom'), demographiques.get('prenom'),
+             demographiques.get('date_naissance') or None,
              demographiques.get('sexe'), demographiques.get('type_patient'),
              demographiques.get('admis_utc'), _utc()))
 

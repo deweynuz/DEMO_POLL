@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections import deque
 from datetime import datetime, timezone
 
 from . import adressage, appairage
@@ -40,9 +41,11 @@ from .stockage.courbes import EcrivainCourbes
 
 log = logging.getLogger('mx800.acquisition')
 
-#: Attributs porteurs de valeurs numériques (PIPG p. 76-77)
-ATTR_NU_VAL_OBS      = 0x0950
-ATTR_NU_CMPD_VAL_OBS = 0x0951
+#: Attributs porteurs de valeurs numériques (PIPG p. 76-77). Définis dans
+#: constantes.py ; l'ancienne valeur 0x0951 de l'attribut composé était FAUSSE
+#: et faisait jeter toutes les mesures composées : PNI, PA invasive, ST.
+ATTR_NU_VAL_OBS      = C.NOM_ATTR_NU_VAL_OBS
+ATTR_NU_CMPD_VAL_OBS = C.NOM_ATTR_NU_CMPD_VAL_OBS
 
 DELAI_REPONSE_ASSOC_S = 5.0     # au-delà, on considère la demande perdue
 MARGE_KEEPALIVE       = 0.4     # fraction du timeout négocié
@@ -127,6 +130,11 @@ class Acquisition:
         self._sequence_attendue: int | None = None
         self._echecs_courbes = 0
         self._masques_par_canal: dict[int, dict[int, int]] = {}
+        #: les courbes sont voulues pour l'intervention en cours. Survit à la
+        #: perte d'association et au redémarrage du service : les courbes sont
+        #: rouvertes (nouveau fichier) à chaque association. Avant ce drapeau,
+        #: une seule coupure les arrêtait jusqu'à la fin de l'intervention.
+        self._courbes_intervention = False
 
         # démographiques
         self.identites = BaseIdentites(config.base_identites)
@@ -134,6 +142,10 @@ class Acquisition:
         self.empreinte_patient: str | None = None
         self.mode_operation: int | None = None
         self._t_dernier_demog = 0.0
+        #: patient admis dont l'intervention attend des données valides
+        self._candidat: D.Demographiques | None = None
+        self._tampon: deque = deque()
+        self._lots_valides = 0
 
         # Reprise après redémarrage. Le watchdog de données peut faire
         # redémarrer le service EN PLEINE INTERVENTION : sans reprise, le cas
@@ -223,8 +235,9 @@ class Acquisition:
         self.code_intervention = code
         self.rapporteur.mettre_a_jour(intervention=code)
         log.info("Intervention %s démarrée (%s)", code, ouverture)
-        veut_courbes = self.config.acquisition.courbes if courbes is None else courbes
-        if veut_courbes:
+        self._courbes_intervention = (self.config.acquisition.courbes
+                                      if courbes is None else courbes)
+        if self._courbes_intervention:
             self._ouvrir_courbes()
         return self.intervention_id
 
@@ -237,11 +250,37 @@ class Acquisition:
         log.info("Intervention %s terminée", self.code_intervention)
         self.intervention_id = None
         self.code_intervention = None
+        self._courbes_intervention = False
         self.rapporteur.mettre_a_jour(intervention=None)
 
     # ── courbes ─────────────────────────────────────────────────────────────
 
     def _ouvrir_courbes(self):
+        """
+        Ouvre un fichier de courbes. Ne lève JAMAIS : la perte des courbes ne
+        doit pas faire tomber les numerics. Le 01/12/2026, le service s'est
+        arrêté à l'ouverture de chaque intervention puis l'a reprise sans
+        courbes ; l'erreur est désormais journalisée et tracée en lacune.
+        """
+        try:
+            self._ouvrir_courbes_ou_lever()
+        except Exception as e:                       # noqa: BLE001
+            log.exception("Ouverture des courbes impossible pour %s — les "
+                          "numerics continuent", self.code_intervention)
+            if self.ecrivain_courbes is not None:
+                try:
+                    self.ecrivain_courbes.fermer(fin_utc=_utc())
+                except Exception:                    # noqa: BLE001
+                    log.exception("fermeture du fichier de courbes")
+                self.ecrivain_courbes = None
+            self.base.enregistrer_lacune(
+                type='courbes_indisponibles', session_id=self.session_id,
+                intervention_id=self.intervention_id,
+                detail=f"{type(e).__name__}: {e}")
+            self.rapporteur.mettre_a_jour(
+                alerte=f"courbes indisponibles : {type(e).__name__}: {e}")
+
+    def _ouvrir_courbes_ou_lever(self):
         if self.ecrivain_courbes is not None or not self.code_intervention:
             return
         if not self.courbes_negociees:
@@ -359,6 +398,7 @@ class Acquisition:
             intervention_id=self.intervention_id, detail=motif)
         self._fermer_courbes()
         self.courbes_actives = False
+        self._courbes_intervention = False
         self.rapporteur.mettre_a_jour(
             courbes_negociees=False,
             alerte=f"courbes coupées : {motif} — numerics maintenus")
@@ -370,6 +410,7 @@ class Acquisition:
         self.intervention_id = ouverte['id']
         self.code_intervention = ouverte['code_recherche']
         self.empreinte_patient = ouverte['empreinte_patient']
+        self._courbes_intervention = bool(ouverte['courbes_actives'])
         self.rapporteur.mettre_a_jour(intervention=self.code_intervention)
         log.warning("Reprise de l'intervention %s, restée ouverte lors du dernier "
                     "arrêt. Les données vont s'y ajouter plutôt que d'ouvrir un "
@@ -381,12 +422,18 @@ class Acquisition:
     # ── sessions ────────────────────────────────────────────────────────────
 
     def _ouvrir_session(self, mds: D.MdsCreate):
+        # Le moniteur donne son heure LOCALE, sans fuseau (MDS Date-and-Time).
+        # On la lit dans le fuseau du Pi — l'écart observé (~4 min et non
+        # ~1 h 04) montre qu'ils partagent le même — puis on la convertit en
+        # UTC : la colonne s'appelle _utc, elle contenait l'heure de Paris.
         depuis_moniteur = mds.date_heure
         ecart = None
         if depuis_moniteur:
             try:
                 horloge_moniteur = datetime.fromisoformat(depuis_moniteur)
                 ecart = (horloge_moniteur - datetime.now()).total_seconds()
+                depuis_moniteur = (horloge_moniteur.astimezone(timezone.utc)
+                                   .isoformat(timespec='milliseconds'))
             except ValueError:
                 pass
         source, synchro = _source_horloge()
@@ -397,7 +444,9 @@ class Acquisition:
                       "des données patient.", self.adresse, mds.mode_operation)
         self.session_id = self.base.ouvrir_session(
             site=self.config.site.nom, salle=self.salle,
-            moniteur_ip=self.adresse, moniteur_mac=self.config.moniteur.mac,
+            moniteur_ip=self.adresse,
+            moniteur_mac=(self.config.moniteur.mac
+                          or (self.moniteur.mac if self.moniteur else '')),
             bed_label=mds.bed_label, system_id=mds.system_id, modele=mds.modele,
             courbes_negociees=int(self.courbes_negociees),
             horloge_source=source, horloge_synchronisee=int(synchro),
@@ -608,6 +657,11 @@ class Acquisition:
         self.rapporteur.mettre_a_jour(moniteur_conforme=True, alerte=None)
         self._ouvrir_session(mds)
         self.machine.transition(Etat.ASSOCIE, "MDS Create confirmé")
+        if self.intervention_id is not None and self._courbes_intervention:
+            # Reprise après coupure ou redémarrage : un nouveau fichier.
+            log.info("Réouverture des courbes de %s après (ré)association",
+                     self.code_intervention)
+            self._ouvrir_courbes()
         self._t_dernier_poll = 0.0
         # Le watchdog de données mesure le silence DEPUIS cette association.
         # Sans cette remise à zéro, après une coupure plus longue que le seuil,
@@ -657,7 +711,37 @@ class Acquisition:
 
     def _enregistrer(self, valeurs, horodatage: str):
         if self.intervention_id is None:
+            if self._candidat is not None:
+                self._attendre_donnees_valides(valeurs, horodatage)
             return          # veille assumée : on interroge, on n'archive pas
+        self._ecrire(valeurs, horodatage)
+
+    def _attendre_donnees_valides(self, valeurs, horodatage: str):
+        """
+        Patient admis, intervention pas encore ouverte. On garde les lots en
+        mémoire ; dès que le cumul de lots portant au moins une mesure valide
+        atteint le seuil, l'intervention s'ouvre et reçoit tout le tampon.
+        """
+        self._tampon.append((valeurs, horodatage))
+        if any(v.valide for v in valeurs):
+            self._lots_valides += 1
+        seuil = self.config.acquisition.duree_min_donnees_valides_s
+        if self._lots_valides * self.config.acquisition.periode_numerics_s < seuil:
+            return
+        demo, tampon = self._candidat, list(self._tampon)
+        self._abandonner_candidat()
+        self._ouvrir_intervention_auto(demo)
+        if self.intervention_id is None:
+            return
+        for lot, ts in tampon:
+            self._ecrire(lot, ts)
+
+    def _abandonner_candidat(self):
+        self._candidat = None
+        self._tampon.clear()
+        self._lots_valides = 0
+
+    def _ecrire(self, valeurs, horodatage: str):
         for v in valeurs:
             # Nom court issu du catalogue (HR, SpO2, ABPs...). None si l'identifiant
             # est inconnu : la mesure est conservée quand même, avec son physio_id
@@ -899,6 +983,7 @@ class Acquisition:
             log.warning("Changement de moniteur : clôture de %s", self.code_intervention)
             self.arreter_intervention()
         self.empreinte_patient = None
+        self._abandonner_candidat()
         self.demographiques = None
         self.moniteur = nouveau
         if nouveau is None:
@@ -983,6 +1068,12 @@ class Acquisition:
         if demo.admis and demo.identifiant:
             if self.empreinte_patient != demo.identifiant:
                 self._changer_de_patient(demo)
+        elif self._candidat is not None:
+            log.info("Patient %s avant %0.f s de données valides : aucune "
+                     "intervention ouverte", demo.etat_nom,
+                     self.config.acquisition.duree_min_donnees_valides_s)
+            self._abandonner_candidat()
+            self.empreinte_patient = None
         elif self.intervention_id is not None and self.empreinte_patient is not None:
             # EMPTY ou DISCHARGED : le patient a quitté l'appareil (p. 103)
             log.info("Patient %s — fin d'intervention automatique",
@@ -1012,6 +1103,21 @@ class Acquisition:
             return
 
         self.empreinte_patient = demo.identifiant
+        self._abandonner_candidat()
+        seuil = self.config.acquisition.duree_min_donnees_valides_s
+        if seuil > 0:
+            self._candidat = demo
+            # Mémoire bornée : un dossier admis sans patient ne doit pas faire
+            # grossir le tampon sans fin. Au-delà, les lots les plus anciens
+            # (d'avant le branchement) sont oubliés.
+            self._tampon = deque(maxlen=int(4 * seuil /
+                                            self.config.acquisition.periode_numerics_s) + 60)
+            log.info("Patient admis : l'intervention s'ouvrira après %.0f s de "
+                     "mesures valides", self.config.acquisition.duree_min_donnees_valides_s)
+            return
+        self._ouvrir_intervention_auto(demo)
+
+    def _ouvrir_intervention_auto(self, demo: 'D.Demographiques'):
         code = self._prochain_code_recherche()
         self.intervention_id = self.base.ouvrir_intervention(
             code, site=self.config.site.nom, salle=self.salle,
@@ -1021,12 +1127,20 @@ class Acquisition:
         self.code_intervention = code
         self.rapporteur.mettre_a_jour(intervention=code, alerte=None)
         # L'identité nominative va dans sa base séparée, jamais dans mx800.db.
-        self.identites.enregistrer(code, {
-            'patient_id': demo.patient_id, 'nom': demo.nom, 'prenom': demo.prenom,
-            'sexe': demo.sexe_nom, 'type_patient': demo.type_nom,
-            'admis_utc': _utc()})
+        # Un échec ici ne doit pas arrêter l'enregistrement des constantes.
+        try:
+            self.identites.enregistrer(code, {
+                'patient_id': demo.patient_id, 'nom': demo.nom, 'prenom': demo.prenom,
+                'date_naissance': demo.naissance,
+                'sexe': demo.sexe_nom, 'type_patient': demo.type_nom,
+                'admis_utc': _utc()})
+        except Exception as e:                       # noqa: BLE001
+            log.exception("Identité de %s NON enregistrée", code)
+            self.rapporteur.mettre_a_jour(
+                alerte=f"identité de {code} non enregistrée : {type(e).__name__}: {e}")
         log.info("Intervention %s ouverte automatiquement (patient admis)", code)
-        if self.config.acquisition.courbes:
+        self._courbes_intervention = self.config.acquisition.courbes
+        if self._courbes_intervention:
             self._ouvrir_courbes()
 
     def _prochain_code_recherche(self) -> str:

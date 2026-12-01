@@ -147,10 +147,19 @@ NUMERICS_DEFAUT = [
     (0x4B48, 0x17A0,  36.5,  0.2),    # Temp  NOM_TEMP, °C
     (0x500A, 0x0AA0,  12.0,  1.0),    # RR    NOM_RESP_RATE — et non 0x5000,
                                       #       qui est l'ONDE d'impédance respiratoire
-    (0x4A15, 0x0F20, 118.0,  9.0),    # ABPs  NOM_PRESS_BLD_ART_ABP_SYS, mmHg
-    (0x4A16, 0x0F20,  64.0,  6.0),    # ABPd
-    (0x4A17, 0x0F20,  82.0,  6.0),    # ABPm
     (0x4261, 0x0AA0,   0.0,  0.4),    # PVC   NOM_ECG_V_P_C_CNT
+]
+
+# Pressions : le vrai moniteur les envoie en NuObsValueCmp (attribut 0x094B,
+# p. 77), jamais en valeurs simples — cf. tests/trames_reference/poll_result_nu_1.bin.
+# Les simuler en valeurs simples avait masqué la perte de la PNI sur le terrain.
+NUMERICS_COMPOSES = [
+    [(0x4A15, 0x0F20, 118.0, 9.0),    # ABPs  NOM_PRESS_BLD_ART_ABP_SYS, mmHg
+     (0x4A16, 0x0F20,  64.0, 6.0),    # ABPd
+     (0x4A17, 0x0F20,  82.0, 6.0)],   # ABPm
+    [(0x4A05, 0x0F20, 124.0, 6.0),    # NBPs  NOM_PRESS_BLD_NONINV_SYS
+     (0x4A06, 0x0F20,  68.0, 4.0),    # NBPd
+     (0x4A07, 0x0F20,  86.0, 4.0)],   # NBPm
 ]
 
 
@@ -399,7 +408,14 @@ class Simulateur:
         for k, (physio, unite, base, ampli) in enumerate(NUMERICS_DEFAUT):
             valeur = base + ampli * math.sin(t / (7.0 + k)) + self.alea.gauss(0, ampli / 12)
             objets.append((0x8600 + k * 4,
-                           [(0x0950, T.encoder_nu_obs_value(physio, round(valeur, 2), unite))]))
+                           [(C.NOM_ATTR_NU_VAL_OBS,
+                             T.encoder_nu_obs_value(physio, round(valeur, 2), unite))]))
+        for k, groupe in enumerate(NUMERICS_COMPOSES):
+            valeurs = [(physio, round(base + ampli * math.sin(t / 11.0), 1), unite, 0)
+                       for physio, unite, base, ampli in groupe]
+            objets.append((0x8700 + k * 4,
+                           [(C.NOM_ATTR_NU_CMPD_VAL_OBS,
+                             T.encoder_nu_obs_value_cmp(valeurs))]))
         return objets
 
     def _sur_poll(self, invoke_id: int, classe: int, groupe: int):
@@ -481,9 +497,11 @@ class Simulateur:
     # ── démographiques (p. 103-105) ─────────────────────────────────────────
 
     def admettre(self, patient_id: str, *, nom: str = 'Test', prenom: str = 'Patient',
-                 sexe: int = 1, type_patient: int = 1):
+                 sexe: int = 1, type_patient: int = 1,
+                 naissance: tuple[int, int, int] | None = (1958, 3, 14)):
         self.patient = dict(etat=C.PT_ADMITTED, patient_id=patient_id, nom=nom,
-                            prenom=prenom, sexe=sexe, type_patient=type_patient)
+                            prenom=prenom, sexe=sexe, type_patient=type_patient,
+                            naissance=naissance)
         log.info("Patient admis : %s", patient_id)
 
     def sortir(self):
@@ -502,6 +520,10 @@ class Simulateur:
                 (C.NOM_ATTR_PT_SEX, struct.pack('>H', p['sexe'])),
                 (C.NOM_ATTR_PT_TYPE, struct.pack('>H', p['type_patient'])),
             ]
+            if p.get('naissance'):
+                # Date de naissance : AbsoluteTime BCD (p. 37), heure à zéro
+                attributs.append((C.NOM_ATTR_PT_DOB,
+                                  T.encoder_temps_absolu(*p['naissance'], 0, 0, 0)))
         return [(0x0001, attributs)]
 
     def _contexte_statique_ondes(self):

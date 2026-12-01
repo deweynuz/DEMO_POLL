@@ -41,7 +41,8 @@ def pi(tmp_path):
     b.fermer()
     ident = B.BaseIdentites(cfg.base_identites)
     ident.enregistrer('HEGP-S1-2026-0001', {
-        'patient_id': 'P1', 'nom': 'DUPONT', 'prenom': 'Jean', 'sexe': 'M',
+        'patient_id': 'P1', 'nom': 'DUPONT', 'prenom': 'Jean',
+        'date_naissance': '1958-03-14', 'sexe': 'M',
         'type_patient': 'adulte', 'admis_utc': '2026-11-24T07:55:00+00:00'})
     ident.fermer()
     cle = tmp_path / 'cle'
@@ -77,8 +78,26 @@ def test_copie_complete_et_relisible(pi, capsys):
     # sans --supprimer, le Pi garde tout ; l'intervention en cours n'est pas copiée
     assert _mesures(cfg, 'HEGP-S1-2026-0001') == 100
     assert not (cle / 'mx800' / 'HEGP' / 'HEGP-S1-2026-0003').exists()
-    assert not (cle / 'mx800' / 'HEGP' / 'identites.csv').exists()
     assert 'HEGP-S1-2026-0003 : en cours' in capsys.readouterr().out
+    # identité jointe par défaut (usage local) : table patient + identites.csv
+    conn = sqlite3.connect(dossier / 'HEGP-S1-2026-0001.db')
+    assert conn.execute("SELECT patient_id, nom, prenom, date_naissance FROM patient"
+                        ).fetchall() == [('P1', 'DUPONT', 'Jean', '1958-03-14')]
+    conn.close()
+    identites = list(csv.DictReader(open(cle / 'mx800' / 'HEGP' / 'identites.csv',
+                                         encoding='utf-8')))
+    assert identites[0]['date_naissance'] == '1958-03-14'
+
+
+def test_copie_anonyme(pi):
+    cfg, f, cle = pi
+    assert lancer(f, '--vers', str(cle), '--anonyme') == 0
+    dossier = cle / 'mx800' / 'HEGP' / 'HEGP-S1-2026-0001'
+    conn = sqlite3.connect(dossier / 'HEGP-S1-2026-0001.db')
+    assert conn.execute("SELECT count(*) FROM sqlite_master WHERE name='patient'"
+                        ).fetchone()[0] == 0
+    conn.close()
+    assert not (cle / 'mx800' / 'HEGP' / 'identites.csv').exists()
 
 
 def test_supprimer_ne_retire_que_ce_qui_est_relu(pi):

@@ -191,3 +191,51 @@ def test_mode_demonstration_accepte_si_demande(acquisition):
     interv = base.conn.execute("SELECT * FROM interventions").fetchone()
     assert interv['demonstration'] == 1, \
         "l'intervention doit porter la marque du mode démonstration"
+
+
+# ─── ouverture différée : pas d'intervention fantôme ────────────────────────
+# HEGP-MON-785519-2026-0001 (17 s de SpO2) et -0003 (aucune mesure valide)
+# venaient de dossiers restés admis sur le moniteur sans patient branché.
+
+def test_intervention_attend_des_donnees_valides(acquisition):
+    port = port_libre()
+    sim, _ = lancer_simulateur(port)
+    acq, base, _ = _associer(acquisition, port,
+                             acquisition={'duree_min_donnees_valides_s': 2.0})
+    sim.admettre('8000000001', nom='Dupont', prenom='Marie', naissance=(1958, 3, 14))
+    assert pomper(acq, 6.0, lambda: acq._candidat is not None)
+    assert acq.intervention_id is None, "ouverte avant le seuil de données valides"
+
+    assert pomper(acq, 8.0, lambda: acq.intervention_id is not None)
+    interv = base.conn.execute("SELECT * FROM interventions").fetchone()
+    premiere = base.conn.execute(
+        "SELECT min(ts_utc) FROM mesures WHERE intervention_id=?", (interv['id'],)).fetchone()[0]
+    assert premiere < interv['debut_utc'], \
+        "les mesures de l'attente doivent être versées dans l'intervention"
+
+    identites = sqlite3.connect(acq.config.base_identites)
+    ligne = identites.execute(
+        "SELECT patient_id, nom, prenom, date_naissance FROM identites").fetchone()
+    identites.close()
+    assert ligne == ('8000000001', 'Dupont', 'Marie', '1958-03-14')
+
+
+def test_sortie_avant_le_seuil_n_ouvre_rien(acquisition):
+    port = port_libre()
+    sim, _ = lancer_simulateur(port)
+    acq, base, _ = _associer(acquisition, port,
+                             acquisition={'duree_min_donnees_valides_s': 60.0})
+    sim.admettre('???')
+    assert pomper(acq, 6.0, lambda: acq._candidat is not None)
+    pomper(acq, 1.0)
+    sim.sortir()
+    assert pomper(acq, 6.0, lambda: acq._candidat is None)
+    assert base.conn.execute("SELECT count(*) FROM interventions").fetchone()[0] == 0
+    assert base.conn.execute("SELECT count(*) FROM mesures").fetchone()[0] == 0
+
+
+def test_date_de_naissance_bcd():
+    assert D.decoder_date_bcd(bytes.fromhex('19580314ffffffff')) == '1958-03-14'
+    assert D.decoder_date_bcd(bytes.fromhex('2001123100000000')) == '2001-12-31'
+    assert D.decoder_date_bcd(b'\xff' * 8) == ''
+    assert D.decoder_date_bcd(b'') == ''

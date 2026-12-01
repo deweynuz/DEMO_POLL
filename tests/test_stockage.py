@@ -186,3 +186,26 @@ def test_base_nominative_hors_du_volume(tmp_path):
     f.write_text('[site]\nnom = "HEGP"\n[stockage]\nidentites = "relatif.db"\n')
     with pytest.raises(config.ErreurConfiguration):
         config.charger(f)
+
+
+def test_base_identites_migree_avec_date_de_naissance(tmp_path):
+    """Une base d'identités v1 (sans date de naissance) est migrée en place."""
+    import sqlite3
+    from mx800.stockage.base import BaseIdentites
+    chemin = tmp_path / 'identites.db'
+    c = sqlite3.connect(chemin)
+    c.executescript("""
+        CREATE TABLE identites (code_recherche TEXT PRIMARY KEY, patient_id TEXT,
+            nom TEXT, prenom TEXT, sexe TEXT, type_patient TEXT, admis_utc TEXT,
+            maj_utc TEXT NOT NULL);
+        INSERT INTO identites VALUES ('C-0001','P1','DUPONT','Jean','M','adulte','t','t');
+        PRAGMA user_version=1;""")
+    c.close()
+    b = BaseIdentites(chemin)
+    b.enregistrer('C-0002', {'patient_id': 'P2', 'nom': 'MARTIN', 'prenom': 'Anne',
+                             'date_naissance': '1960-01-02'})
+    lignes = b.conn.execute(
+        "SELECT code_recherche, nom, date_naissance FROM identites ORDER BY 1").fetchall()
+    assert [tuple(l) for l in lignes] == [('C-0001', 'DUPONT', None),
+                                          ('C-0002', 'MARTIN', '1960-01-02')]
+    b.fermer()
