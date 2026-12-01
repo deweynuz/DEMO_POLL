@@ -143,13 +143,34 @@ done
 ok "dépôt complet"
 
 etape "Dépendances Python"
-if python3 -c 'import h5py, numpy' 2>/dev/null; then
-    ok "h5py et numpy présents"
+# On ÉCRIT un vrai fichier HDF5 : « import h5py » réussit aussi sur une copie
+# cassée (dossier h5py sans le module compilé), qui n'a pas h5py.File. C'est
+# ce qui a fait tomber le service à chaque intervention le 01/12/2026.
+h5py_ok() {
+    python3 - <<'PYEOF' 2>/dev/null
+import os, tempfile, h5py, numpy
+chemin = os.path.join(tempfile.mkdtemp(), 't.h5')
+with h5py.File(chemin, 'w') as f:
+    f['x'] = numpy.arange(3, dtype='int16')
+with h5py.File(chemin, 'r') as f:
+    assert list(f['x'][:]) == [0, 1, 2]
+PYEOF
+}
+if h5py_ok; then
+    ok "h5py et numpy fonctionnels ($(python3 -c 'import h5py; print(h5py.__version__, h5py.__file__)'))"
 else
-    info "installation de h5py et numpy (peut prendre plusieurs minutes sur ARM)"
-    pip install h5py numpy --break-system-packages -q \
+    if python3 -c 'import h5py' 2>/dev/null; then
+        avert "h5py s'importe mais ne fonctionne pas : $(python3 -c 'import h5py; print(getattr(h5py, "__file__", None) or list(h5py.__path__))' 2>/dev/null)"
+        # Copie pip défectueuse dans ~/.local : elle masquerait le paquet système.
+        pip uninstall -y h5py --break-system-packages -q 2>/dev/null || true
+    fi
+    # Paquets Debian précompilés pour ARM : rien à compiler, rien à télécharger de pip.
+    info "installation de python3-h5py et python3-numpy (apt)"
+    sudo apt-get install -y -q python3-h5py python3-numpy >/dev/null 2>&1 \
+        || pip install h5py numpy --break-system-packages -q \
         || echec "installation de h5py/numpy impossible — les courbes en dépendent"
-    ok "h5py et numpy installés"
+    h5py_ok || echec "h5py installé mais toujours inutilisable : $(python3 -c 'import h5py; print(h5py.__path__)' 2>&1 | tail -1)"
+    ok "h5py et numpy fonctionnels"
 fi
 
 # ── Liaison avec le moniteur ────────────────────────────────────────────────

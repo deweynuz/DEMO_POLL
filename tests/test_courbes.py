@@ -253,3 +253,14 @@ def test_echec_d_ouverture_des_courbes_ne_fait_pas_tomber_le_service(acquisition
     lacunes = [l['type'] for l in base.conn.execute("SELECT type FROM lacunes")]
     assert 'courbes_indisponibles' in lacunes
     assert 'courbes indisponibles' in (rapporteur.etat.alerte or '')
+
+
+def test_h5py_casse_detecte(monkeypatch):
+    """Copie de h5py sans File : signalée au démarrage, avec le remède."""
+    from mx800.stockage import courbes as K
+    assert K.probleme_h5py() is None
+
+    class Casse:
+        __path__ = ['/home/hegp/.local/lib/python3.11/site-packages/h5py']
+    monkeypatch.setattr(K, 'h5py', Casse())
+    assert 'python3-h5py' in K.probleme_h5py()

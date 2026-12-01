@@ -70,6 +70,12 @@ def executer(chemin_config: Path, *, sans_page: bool = False,
                uuid_attendu=cfg.stockage.uuid,
                seuil_libre_mo=cfg.surveillance.seuil_disque_mo)
     cfg.courbes_dir.mkdir(parents=True, exist_ok=True)
+    if cfg.acquisition.courbes:
+        from .stockage.courbes import probleme_h5py
+        probleme = probleme_h5py()
+        if probleme:
+            log.error("COURBES IMPOSSIBLES : %s. Les numerics seront enregistrés, "
+                      "pas les courbes.", probleme)
     cfg.exports_dir.mkdir(parents=True, exist_ok=True)
 
     notificateur = NotificateurSystemd()

@@ -37,6 +37,20 @@ from ..protocole import constantes as C
 from ..protocole import ondes as CAT
 from ..protocole.decodage import Calibration
 
+
+def probleme_h5py() -> str | None:
+    """
+    None si h5py peut écrire des fichiers, sinon la raison. Une copie cassée
+    s'importe sans erreur mais n'a pas h5py.File (01/12/2026) : on vérifie
+    ce dont on se sert, pas seulement l'import.
+    """
+    if not hasattr(h5py, 'File'):
+        origine = getattr(h5py, '__file__', None) or list(getattr(h5py, '__path__', []))
+        return (f"le module h5py chargé depuis {origine} est incomplet (pas de "
+                f"h5py.File) — réinstaller : sudo apt install python3-h5py, après "
+                f"pip uninstall h5py --break-system-packages")
+    return None
+
 log = logging.getLogger('mx800.courbes')
 
 VERSION_FORMAT = 1
