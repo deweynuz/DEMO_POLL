@@ -87,7 +87,7 @@ outils/
   relire_courbes.py relecture HDF5 : calibration, complétude, tracé
   migrer.py         import de l'ancienne base
 deploiement/     unité systemd
-tests/           195 tests, dont les trames réelles capturées sur un MX800
+tests/           207 tests, dont les trames réelles capturées sur un MX800
 ```
 
 ## Principes de conception

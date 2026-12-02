@@ -241,8 +241,21 @@ class LiaisonUDP:
             ) from e
 
     def envoyer(self, donnees: bytes):
+        """
+        Un envoi peut échouer sans que rien ne soit cassé : tant que le
+        moniteur est éteint, eth0 n'a pas de porteuse, donc pas de route, et
+        sendto lève « Network is unreachable ». C'est exactement la situation
+        d'une reprise de courant, où le Pi démarre avant le moniteur. Ce n'est
+        pas une raison d'arrêter le service : on le signale, et la boucle
+        d'acquisition réessaie avec son backoff.
+        """
         if self.sock and self.adresse:
-            self.sock.sendto(donnees, (self.adresse, self.port_moniteur))
+            try:
+                self.sock.sendto(donnees, (self.adresse, self.port_moniteur))
+            except OSError as e:
+                raise LiaisonIndisponible(
+                    f"envoi vers {self.adresse} impossible ({e.strerror or e}) — "
+                    f"câble débranché ou moniteur éteint ?") from e
 
     def recevoir(self) -> bytes | None:
         try:
