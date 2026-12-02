@@ -348,3 +348,39 @@ def test_sans_moniteur_le_watchdog_est_alimente_par_les_tentatives(acquisition):
     # t=0 : avant et après l'envoi ; ~5,2 s : timeout puis nouvelle tentative
     assert Compteur.battements >= 3, Compteur.battements
     assert base.conn.execute("SELECT count(*) FROM mesures").fetchone()[0] == 0
+
+
+def test_envoi_impossible_au_demarrage_ne_fait_pas_tomber_le_service(acquisition):
+    """
+    Reprise de courant : le Pi redémarre avant le moniteur. eth0 n'a pas de
+    porteuse, l'envoi de l'Association Request lève « Network is unreachable ».
+    Le service ne doit pas s'arrêter : il attend, et s'associe dès que le
+    réseau revient. (Le 02/12/2026, il est tombé dix fois de suite puis
+    systemd a renoncé à le relancer.)
+    """
+    port = port_libre()
+    sim, _ = lancer_simulateur(port)
+    acq, base, rapporteur = acquisition(port)
+    envoi_reel = acq.liaison.sock.sendto
+    panne = {'active': True}
+
+    def sendto(donnees, destination):
+        if panne['active']:
+            raise OSError(101, 'Network is unreachable')
+        return envoi_reel(donnees, destination)
+
+    class SocketEnPanne:
+        def __getattr__(self, nom):
+            return getattr(vraie, nom)
+    vraie = acq.liaison.sock
+    faux = SocketEnPanne()
+    faux.sendto = sendto
+    acq.liaison.sock = faux
+
+    pomper(acq, 2.0)                       # ne doit lever aucune exception
+    assert acq.machine.etat is Etat.DECONNECTE
+    assert sim.stats['assoc_request'] == 0
+
+    panne['active'] = False
+    assert pomper(acq, 15.0, lambda: acq.machine.etat is Etat.ASSOCIE), \
+        "pas de reprise une fois le réseau revenu"

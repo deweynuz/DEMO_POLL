@@ -9,8 +9,12 @@ Documentation=https://github.com/deweynuz/DEMO_POLL
 # dnsmasq attribue son adresse au moniteur : sans lui, rien à résoudre.
 After=network-online.target dnsmasq.service
 Wants=network-online.target
-StartLimitIntervalSec=300
-StartLimitBurst=10
+# Jamais d'abandon. Avec une limite (10 échecs en 5 minutes), une panne qui
+# dure plus de deux minutes au démarrage laissait le service arrêté pour de
+# bon : constaté le 02/12/2026 après une coupure de courant, le Pi ayant
+# redémarré avant que le reste soit prêt. Un service qui réessaie toutes les
+# dix secondes vaut mieux qu'un service qu'il faut venir relancer à la main.
+StartLimitIntervalSec=0
 
 [Service]
 # Type=notify : le service annonce lui-même qu'il est prêt, et alimente le
