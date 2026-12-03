@@ -66,7 +66,10 @@ def test_intervention_ouverte_a_l_admission(acquisition):
 
     interv = base.conn.execute("SELECT * FROM interventions").fetchone()
     assert interv['ouverture'] == 'auto'
-    assert interv['empreinte_patient'] == '1234567890'
+    # jamais l'identifiant en clair dans mx800.db (export du 02/12/2026)
+    assert interv['empreinte_patient'] == acq._empreinte('1234567890')
+    assert interv['empreinte_patient'].startswith('h1:')
+    assert '1234567890' not in interv['empreinte_patient']
     assert interv['code_recherche'].startswith('HEGP-SALLE1-')
     assert interv['code_recherche'].endswith('-0001')
     assert rapporteur.etat.intervention == interv['code_recherche']
@@ -111,7 +114,8 @@ def test_deux_patients_ne_se_melangent_pas(acquisition):
         "SELECT id, code_recherche, empreinte_patient, fin_utc "
         "FROM interventions ORDER BY id").fetchall()
     assert len(codes) == 2
-    assert [c['empreinte_patient'] for c in codes] == ['PATIENT-A', 'PATIENT-B']
+    assert [c['empreinte_patient'] for c in codes] == [
+        acq._empreinte('PATIENT-A'), acq._empreinte('PATIENT-B')]
     assert codes[0]['fin_utc'] is not None, "la première doit être close"
     assert codes[1]['fin_utc'] is None
     assert codes[0]['code_recherche'].endswith('-0001')

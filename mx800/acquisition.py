@@ -28,6 +28,7 @@ from collections import deque
 from datetime import datetime, timezone
 
 from . import adressage, appairage
+from . import pseudonymes as PS
 from . import transport as TR
 from .config import Configuration
 from .controle import FileCommandes
@@ -57,6 +58,14 @@ PERIODE_ACTIVE_POLL_ETENDU_S = 30.0
 #: courbes ne doit JAMAIS faire tomber les numerics.
 ECHECS_COURBES_AVANT_COUPURE = 3
 
+#: Écart minimal entre heure murale et horloge monotone pour parler de saut
+#: d'horloge. La boucle tourne en dizaines de ms : 2 s n'est jamais du bruit.
+SEUIL_SAUT_HORLOGE_S = 2.0
+#: Tant que l'heure n'est pas synchronisée, NTP est revérifié à ce rythme.
+PERIODE_VERIF_NTP_S = 60.0
+#: Moniteur en veille : le watchdog de données attend ce multiple du seuil.
+FACTEUR_SEUIL_VEILLE = 5
+
 
 def _utc() -> str:
     return datetime.now(timezone.utc).isoformat(timespec='milliseconds')
@@ -73,8 +82,11 @@ class Acquisition:
                  interface: str = 'eth0', commandes: FileCommandes | None = None,
                  port_moniteur: int = C.PORT_MONITEUR,
                  port_local: int = C.PORT_LOCAL,
-                 consulter_arp: bool = True):
+                 consulter_arp: bool = True, horloge_murale=time.time):
         self.config = config
+        #: heure du Pi (secondes Unix). Comparée à `horloge` (monotone), elle
+        #: révèle les sauts d'heure : synchro NTP tardive après une coupure.
+        self.horloge_murale = horloge_murale
         self.port_moniteur = port_moniteur
         self.port_local = port_local
         self.consulter_arp = consulter_arp
@@ -117,7 +129,16 @@ class Acquisition:
         self._t_dernier_keepalive = 0.0
         self._t_derniere_ecriture = 0.0
         self._t_debut_silence: float | None = None
+        #: heure UTC de la dernière écriture, et début du trou en cours : une
+        #: interruption est enregistrée comme INTERVALLE à la reprise.
+        self._utc_derniere_ecriture: str | None = None
+        self._debut_trou_utc: str | None = None
         self._echecs_watchdog = 0
+        # horloge du Pi
+        self._repere_horloge: tuple[float, float] | None = None   # (murale, monotone)
+        self._t_verif_ntp = 0.0
+        self._horloge_synchronisee = False
+        self._ecart_session_s: float | None = None
         self._en_cours: dict[int, list] = {}     # invoke_id -> mesures accumulées
         self._horodatage_lot: dict[int, str] = {}
 
@@ -128,6 +149,7 @@ class Acquisition:
         self.ondes_effectives: list[int] | None = None
         self._t_poll_etendu = 0.0
         self._sequence_attendue: int | None = None
+        self._dernier_reltime_ondes: int | None = None
         self._echecs_courbes = 0
         self._masques_par_canal: dict[int, dict[int, int]] = {}
         #: les courbes sont voulues pour l'intervention en cours. Survit à la
@@ -147,12 +169,22 @@ class Acquisition:
         self._tampon: deque = deque()
         self._lots_valides = 0
 
+        # Empreintes patient hachées (03/12/2026 : l'IPP, ou « NOM|Prénom »,
+        # était stocké en clair). Les lignes héritées sont converties AVANT la
+        # reprise d'une intervention ouverte, pour que le même patient soit
+        # reconnu.
+        self._sel = PS.charger_sel(config.stockage.chemin)
+        self.base.pseudonymiser_empreintes(self._empreinte)
+
         # Reprise après redémarrage. Le watchdog de données peut faire
         # redémarrer le service EN PLEINE INTERVENTION : sans reprise, le cas
         # serait coupé en deux enregistrements distincts.
         self._reprendre_intervention_ouverte()
 
     # ── utilitaires ─────────────────────────────────────────────────────────
+
+    def _empreinte(self, identifiant: str | None) -> str | None:
+        return PS.empreinte(identifiant, self._sel)
 
     @property
     def salle(self) -> str:
@@ -315,12 +347,19 @@ class Acquisition:
     def _fermer_courbes(self):
         if self.ecrivain_courbes is None:
             return
-        stats = self.ecrivain_courbes.fermer(fin_utc=_utc())
-        chemin = self.ecrivain_courbes.chemin
+        ecrivain = self.ecrivain_courbes
+        stats = ecrivain.fermer(fin_utc=_utc())
+        chemin = ecrivain.chemin
         octets = chemin.stat().st_size if chemin.exists() else 0
+        try:
+            somme = ecrivain.empreinte_sha256() if chemin.exists() else None
+        except OSError:
+            log.exception("empreinte de %s impossible", chemin)
+            somme = None
         self.base.enregistrer_fichier_courbes(
             intervention_id=self.intervention_id, session_id=self.session_id,
-            chemin=str(chemin), fin_utc=_utc(), octets=octets,
+            chemin=str(chemin), debut_utc=ecrivain.debut_utc or None,
+            fin_utc=_utc(), octets=octets, sha256=somme,
             canaux=','.join(stats))
         for nom, s in stats.items():
             log.info("Courbe %s : %d échantillons, %d manquants, complétude %.2f %%",
@@ -437,6 +476,9 @@ class Acquisition:
             except ValueError:
                 pass
         source, synchro = _source_horloge()
+        self._horloge_synchronisee = synchro
+        self._ecart_session_s = ecart
+        self._t_verif_ntp = self.horloge()
         self.mode_operation = mds.mode_operation
         if mds.en_demonstration:
             log.error("Le moniteur %s est en MODE DÉMONSTRATION (mode_op=0x%04X). "
@@ -758,6 +800,9 @@ class Acquisition:
         self.rapporteur.signaler_donnees(ecrites)
         self._t_derniere_ecriture = self.horloge()
         self._t_debut_silence = None
+        if self._debut_trou_utc is not None:
+            self._clore_trou(horodatage)
+        self._utc_derniere_ecriture = horodatage
         self._echecs_watchdog = 0
         if self.machine.etat is Etat.ASSOCIE:
             self.machine.transition(Etat.ACQUISITION, f"{ecrites} mesures écrites")
@@ -796,6 +841,11 @@ class Acquisition:
                 self._sequence_attendue = (sequence + 1) & 0xFFFF
 
         horodatage = _utc()
+        if resultat.temps_relatif is not None and self.ecrivain_courbes is not None:
+            self._dernier_reltime_ondes = resultat.temps_relatif
+            self.ecrivain_courbes.ecrire_calage(
+                resultat.temps_relatif, utc_s=self.horloge_murale(),
+                monotone_s=self.horloge())
         for objet in resultat.objets:
             self._traiter_objet_onde(objet, resultat.temps_relatif, horodatage)
 
@@ -877,6 +927,7 @@ class Acquisition:
 
     def _echeances(self):
         maintenant = self.horloge()
+        self._surveiller_horloge(maintenant)
 
         if self.machine.etat is Etat.DECONNECTE:
             if self.machine.doit_reessayer():
@@ -1066,7 +1117,7 @@ class Acquisition:
             return
 
         if demo.admis and demo.identifiant:
-            if self.empreinte_patient != demo.identifiant:
+            if self.empreinte_patient != self._empreinte(demo.identifiant):
                 self._changer_de_patient(demo)
         elif self._candidat is not None:
             log.info("Patient %s avant %0.f s de données valides : aucune "
@@ -1099,10 +1150,10 @@ class Acquisition:
                       "enregistrer malgré tout (les données seront marquées).")
             self.rapporteur.mettre_a_jour(
                 alerte="moniteur en mode démonstration — aucun enregistrement")
-            self.empreinte_patient = demo.identifiant
+            self.empreinte_patient = self._empreinte(demo.identifiant)
             return
 
-        self.empreinte_patient = demo.identifiant
+        self.empreinte_patient = self._empreinte(demo.identifiant)
         self._abandonner_candidat()
         seuil = self.config.acquisition.duree_min_donnees_valides_s
         if seuil > 0:
@@ -1122,7 +1173,7 @@ class Acquisition:
         self.intervention_id = self.base.ouvrir_intervention(
             code, site=self.config.site.nom, salle=self.salle,
             courbes=self.config.acquisition.courbes, ouverture='auto',
-            empreinte_patient=demo.identifiant,
+            empreinte_patient=self._empreinte(demo.identifiant),
             demonstration=C.en_demonstration(self.mode_operation))
         self.code_intervention = code
         self.rapporteur.mettre_a_jour(intervention=code, alerte=None)
@@ -1182,10 +1233,18 @@ class Acquisition:
         if self.intervention_id is None:
             return
         seuil = self.config.surveillance.silence_donnees_s
+        veille = bool(self.mode_operation and self.mode_operation & C.OPMODE_STANDBY)
+        if veille:
+            # Moniteur en veille (01/12/2026, mode 0x4002) : il ne produit plus
+            # de numerics, et le réassocier toutes les minutes ne fait que
+            # fabriquer de petits fichiers de courbes invalides. On espace.
+            seuil *= FACTEUR_SEUIL_VEILLE
         derniere = self._t_derniere_ecriture or self.machine._depuis
         silence = maintenant - derniere
         if silence < seuil:
             return
+        if self._debut_trou_utc is None:
+            self._debut_trou_utc = self._utc_derniere_ecriture or _utc()
 
         self._echecs_watchdog += 1
         self.rapporteur.etat.compteurs.reassociations_forcees += 1
@@ -1194,15 +1253,102 @@ class Acquisition:
                   silence, self.code_intervention, seuil,
                   self._echecs_watchdog, self.config.surveillance.echecs_avant_alerte)
         self.base.enregistrer_lacune(
-            type='silence_donnees', session_id=self.session_id,
+            type='moniteur_en_veille' if veille else 'silence_donnees',
+            session_id=self.session_id,
             intervention_id=self.intervention_id, duree_s=round(silence, 1),
-            detail=f"aucune écriture depuis {silence:.0f} s, seuil {seuil:.0f} s")
+            debut_utc=self._debut_trou_utc,
+            detail=f"aucune écriture depuis {silence:.0f} s, seuil {seuil:.0f} s"
+                   + (" (moniteur en veille)" if veille else ""))
         if self._echecs_watchdog >= self.config.surveillance.echecs_avant_alerte:
             self.rapporteur.mettre_a_jour(
                 alerte=f"{self._echecs_watchdog} réassociations sans reprise des "
                        f"données — intervention {self.code_intervention}")
         self._t_derniere_ecriture = maintenant     # évite de boucler à chaque tick
         self._perdre("watchdog de données")
+
+    def _clore_trou(self, reprise_utc: str):
+        """
+        Les données reviennent : le trou est enregistré comme un INTERVALLE
+        (dernière écriture -> reprise). Les lacunes « silence » successives
+        n'en donnaient que des instants (trou de 402 s du 01/12/2026, réduit
+        à trois points d'une minute).
+        """
+        debut, self._debut_trou_utc = self._debut_trou_utc, None
+        try:
+            duree = (datetime.fromisoformat(reprise_utc)
+                     - datetime.fromisoformat(debut)).total_seconds()
+        except (TypeError, ValueError):
+            duree = None
+        log.warning("Données de nouveau écrites après une interruption de %s s",
+                    f"{duree:.0f}" if duree is not None else "?")
+        self.base.enregistrer_lacune(
+            type='interruption', session_id=self.session_id,
+            intervention_id=self.intervention_id, debut_utc=debut,
+            fin_utc=reprise_utc,
+            duree_s=round(duree, 1) if duree is not None else None,
+            detail="aucune donnée écrite entre ces deux instants")
+
+    def _surveiller_horloge(self, maintenant: float):
+        """
+        Deux défauts constatés le 02/12/2026, après la coupure de courant :
+        le Pi a démarré sans heure fiable (session marquée « aucune »), puis
+        la synchro NTP a avancé l'horloge de 88 s en pleine acquisition, sans
+        que rien ne le signale. Ici :
+          - un saut d'heure est détecté (heure murale vs horloge monotone),
+            journalisé, tracé en lacune, et la session est corrigée ;
+          - tant que l'heure n'est pas synchronisée, NTP est revérifié chaque
+            minute, et la session mise à jour dès qu'il l'est.
+        """
+        murale = self.horloge_murale()
+        if self._repere_horloge is not None:
+            m0, t0 = self._repere_horloge
+            saut = (murale - m0) - (maintenant - t0)
+            if abs(saut) >= SEUIL_SAUT_HORLOGE_S:
+                self._sur_saut_horloge(saut)
+        self._repere_horloge = (murale, maintenant)
+
+        if (not self._horloge_synchronisee and self.session_id is not None
+                and maintenant - self._t_verif_ntp >= PERIODE_VERIF_NTP_S):
+            self._t_verif_ntp = maintenant
+            source, synchro = _source_horloge()
+            if synchro:
+                self._horloge_synchronisee = True
+                log.warning("Horloge du Pi désormais synchronisée (%s) : session %d "
+                            "mise à jour", source, self.session_id)
+                self.base.mettre_a_jour_horloge_session(
+                    self.session_id, horloge_source=source, horloge_synchronisee=True)
+                self.rapporteur.mettre_a_jour(horloge_source=source,
+                                              horloge_synchronisee=True)
+
+    def _sur_saut_horloge(self, saut: float):
+        log.warning("SAUT D'HORLOGE du Pi : %+.1f s. Les horodatages antérieurs de "
+                    "cette session sont décalés d'autant ; le saut est tracé en "
+                    "lacune et un point de calage des courbes est ajouté.", saut)
+        self.base.enregistrer_lacune(
+            type='saut_horloge', session_id=self.session_id,
+            intervention_id=self.intervention_id, duree_s=round(saut, 3),
+            detail=f"heure du Pi décalée de {saut:+.1f} s (synchro NTP ?) ; "
+                   f"duree_s porte le saut signé, pas une durée sans données")
+        if self.session_id is not None:
+            source, synchro = _source_horloge()
+            self._horloge_synchronisee = synchro
+            if self._ecart_session_s is not None:
+                # écart = horloge moniteur - horloge Pi : le Pi avance, l'écart baisse
+                self._ecart_session_s -= saut
+            self.base.mettre_a_jour_horloge_session(
+                self.session_id, horloge_source=source, horloge_synchronisee=synchro,
+                ecart_horloge_s=self._ecart_session_s)
+            self.rapporteur.mettre_a_jour(
+                horloge_source=source, horloge_synchronisee=synchro,
+                ecart_horloge_moniteur_s=(round(self._ecart_session_s, 1)
+                                          if self._ecart_session_s is not None else None))
+        if self.ecrivain_courbes is not None and self._dernier_reltime_ondes is not None:
+            # Le dernier RelativeTime reçu, daté avec la NOUVELLE heure : l'écart
+            # de quelques centaines de ms depuis sa réception est négligeable
+            # devant le saut, et la colonne monotone_s permet de le corriger.
+            self.ecrivain_courbes.ecrire_calage(
+                self._dernier_reltime_ondes, utc_s=self.horloge_murale(),
+                monotone_s=self.horloge(), force=True)
 
     def _perdre(self, motif: str):
         self.rapporteur.etat.compteurs.lacunes += 1

@@ -321,11 +321,12 @@ class Base:
     def enregistrer_lacune(self, *, type: str, detail: str = '',
                            session_id: int | None = None,
                            intervention_id: int | None = None,
-                           debut_utc: str | None = None, duree_s: float | None = None):
+                           debut_utc: str | None = None, duree_s: float | None = None,
+                           fin_utc: str | None = None):
         self.conn.execute(
             "INSERT INTO lacunes (session_id, intervention_id, debut_utc, fin_utc, "
             "duree_s, type, detail) VALUES (?,?,?,?,?,?,?)",
-            (session_id, intervention_id, debut_utc or _utc(), _utc(),
+            (session_id, intervention_id, debut_utc or _utc(), fin_utc or _utc(),
              duree_s, type, detail))
         log.warning("Lacune enregistrée : %s — %s", type, detail)
 
@@ -337,6 +338,40 @@ class Base:
             "INSERT INTO evenements (ts_utc, session_id, niveau, etat_avant, "
             "etat_apres, message) VALUES (?,?,?,?,?,?)",
             (_utc(), session_id, niveau, etat_avant, etat_apres, message))
+
+    def pseudonymiser_empreintes(self, convertir) -> int:
+        """
+        Remplace les identifiants bruts hérités (IPP, « NOM|Prénom ») de
+        interventions.empreinte_patient par leur empreinte. Idempotent : une
+        empreinte déjà hachée est laissée telle quelle. Renvoie le nombre de
+        lignes converties.
+        """
+        lignes = self.conn.execute(
+            "SELECT id, empreinte_patient FROM interventions "
+            "WHERE empreinte_patient IS NOT NULL AND empreinte_patient NOT LIKE 'h1:%'"
+        ).fetchall()
+        with self.conn:
+            for ligne in lignes:
+                self.conn.execute("UPDATE interventions SET empreinte_patient=? WHERE id=?",
+                                  (convertir(ligne['empreinte_patient']), ligne['id']))
+        if lignes:
+            log.warning("%d empreinte(s) patient en clair converties en empreintes "
+                        "hachées", len(lignes))
+        return len(lignes)
+
+    def mettre_a_jour_horloge_session(self, session_id: int, *, horloge_source: str,
+                                      horloge_synchronisee: bool,
+                                      ecart_horloge_s: float | None = None):
+        """L'état de l'horloge change en cours de session (synchro NTP tardive)."""
+        if ecart_horloge_s is None:
+            self.conn.execute(
+                "UPDATE sessions SET horloge_source=?, horloge_synchronisee=? WHERE id=?",
+                (horloge_source, int(horloge_synchronisee), session_id))
+        else:
+            self.conn.execute(
+                "UPDATE sessions SET horloge_source=?, horloge_synchronisee=?, "
+                "ecart_horloge_s=? WHERE id=?",
+                (horloge_source, int(horloge_synchronisee), ecart_horloge_s, session_id))
 
     def enregistrer_fichier_courbes(self, **champs) -> int:
         colonnes = ','.join(champs)
