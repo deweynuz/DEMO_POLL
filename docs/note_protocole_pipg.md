@@ -232,6 +232,17 @@ typedef struct { SaFixedValId sa_fixed_val_id; u_16 sa_fixed_val; } SaFixedValSp
 Attribut `NOM_ATTR_SA_FIXED_VAL_SPECN`, VMO Static Context, **optionnel**.
 Ces marqueurs vont dans un canal de qualité parallèle, jamais mélangés au signal.
 
+**Contrôle ajouté le 03/12/2026.** Un marqueur ne peut vivre que dans les bits
+NON significatifs de l'échantillon (`SampleType.significant_bits`, p. 82-83) :
+un masque qui recouvre les bits du signal n'en marque rien, il en recopie les
+bits. C'est ce qu'ont montré les exports réels de l'ECG II (14 bits
+significatifs) : les bits pacemaker / défib / saturation / QRS du canal de
+qualité coïncidaient à 100 % avec les bits 2, 0, 3, 1 de l'échantillon. Un tel
+masque est désormais rejeté (`masque_acceptable`), journalisé en WARNING, et
+consigné dans les attributs `masques_sa_fix` / `masques_rejetes` du canal pour
+analyse. À 16 bits significatifs, aucun contrôle n'est possible. Le sens exact
+des valeurs annoncées par le moniteur reste à confirmer sur une trame brute.
+
 ### Calibration — p. 86
 
 ```c

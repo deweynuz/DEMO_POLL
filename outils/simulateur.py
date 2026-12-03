@@ -57,6 +57,9 @@ class Pannes:
     changer_calibration_apres_s: float | None = None
     redemarrage_apres_s: float | None = None   # ABORT + remise à zéro du temps
     masques_qualite: bool = False          # injecte invalid / pacer / saturation
+    #: annonce, pour l'ECG, des masques qui recouvrent les bits du signal —
+    #: les valeurs déduites des exports réels du 01-02/12/2026
+    masques_dans_le_signal: bool = False
 
     @classmethod
     def depuis_options(cls, options: list[str]) -> 'Pannes':
@@ -74,6 +77,7 @@ class Pannes:
             elif nom == 'calibration':        p.changer_calibration_apres_s = float(valeur)
             elif nom == 'redemarrage':        p.redemarrage_apres_s = float(valeur)
             elif nom == 'masques':            p.masques_qualite = True
+            elif nom == 'masques_signal':     p.masques_dans_le_signal = True
             else: raise ValueError(f"panne inconnue : {nom}")
         return p
 
@@ -539,11 +543,21 @@ class Simulateur:
                 (C.NOM_ATTR_TIME_PD_SAMP, struct.pack(
                     '>I', C.secondes_vers_ticks(onde.periode_echantillonnage_ms / 1000))),
                 (C.NOM_ATTR_SCALE_SPECN_I16, self._calibration(onde)),
-                (C.NOM_ATTR_SA_FIXED_VAL_SPECN, T.encoder_masques_qualite({
-                    C.SA_FIX_INVALID_MASK: 0x8000, C.SA_FIX_PACER_MASK: 0x8000,
-                    C.SA_FIX_SATURATION: 0x4000})),
+                (C.NOM_ATTR_SA_FIXED_VAL_SPECN, self._masques(onde)),
             ]))
         return objets
+
+    def _masques(self, onde) -> bytes:
+        if self.pannes.masques_dans_le_signal and CAT.est_ecg(onde.physio_id):
+            # Masques dans les bits BAS : ils recopient le signal. Valeurs
+            # retrouvées par corrélation sur l'ECG II des exports réels.
+            return T.encoder_masques_qualite({
+                C.SA_FIX_INVALID_MASK: 0x8000, C.SA_FIX_PACER_MASK: 0x0004,
+                C.SA_FIX_DEFIB_MARKER_MASK: 0x0001, C.SA_FIX_SATURATION: 0x0008,
+                C.SA_FIX_QRS_MASK: 0x0002})
+        return T.encoder_masques_qualite({
+            C.SA_FIX_INVALID_MASK: 0x8000, C.SA_FIX_PACER_MASK: 0x8000,
+            C.SA_FIX_SATURATION: 0x4000})
 
     def _objets_ondes(self):
         t = time.monotonic() - self.t_demarrage
@@ -575,9 +589,7 @@ class Simulateur:
                     (C.NOM_ATTR_TIME_PD_SAMP, struct.pack(
                         '>I', C.secondes_vers_ticks(onde.periode_echantillonnage_ms / 1000))),
                     (C.NOM_ATTR_SCALE_SPECN_I16, self._calibration(onde)),
-                    (C.NOM_ATTR_SA_FIXED_VAL_SPECN, T.encoder_masques_qualite({
-                        C.SA_FIX_INVALID_MASK: 0x8000, C.SA_FIX_PACER_MASK: 0x8000,
-                        C.SA_FIX_SATURATION: 0x4000})),
+                    (C.NOM_ATTR_SA_FIXED_VAL_SPECN, self._masques(onde)),
                 ]
             objets.append((0x0300 + k, attributs))
         return objets
@@ -705,7 +717,7 @@ def principal(argv=None):
     ap.add_argument('--panne', action='append', metavar='NOM[:VALEUR]',
                     help="refus | abort:S | silence:S | ignorer-release | sans-mds | "
                          "refuser-courbes | perte-ondes:N | calibration:S | "
-                         "redemarrage:S | masques")
+                         "redemarrage:S | masques | masques-signal")
     ap.add_argument('--debug', action='store_true')
     args = ap.parse_args(argv)
 

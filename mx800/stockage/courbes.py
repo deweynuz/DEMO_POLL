@@ -20,13 +20,30 @@ Choix structurants, chacun motivé :
 
   Le temps de chaque bloc de 256 ms est conservé tel que le moniteur l'a émis
   (RelativeTime, ticks de 1/8 ms). La conversion vers le temps absolu se fait
-  à la relecture, à partir du calage enregistré dans les attributs — elle
-  reste ainsi vérifiable, et refaisable si le calage était faux.
+  à la relecture, à partir du jeu /calage — elle reste ainsi vérifiable, et
+  refaisable si le calage était faux.
+
+  CALAGE CONTINU (format 2). Un calage unique, pris à l'association, ne
+  suffit pas (exports du 01-02/12/2026) : l'horloge relative du moniteur
+  dérive de 2 à 3 s par heure par rapport à l'heure NTP, et l'horloge du Pi
+  peut sauter (synchro NTP tardive après une coupure : +88 s). Chaque fichier
+  porte donc un jeu /calage de couples (RelativeTime reçu, heure du Pi à la
+  réception, horloge monotone), relevés toutes les PERIODE_CALAGE_S secondes
+  et à chaque saut d'horloge. La relecture interpole entre ces points.
+
+  MASQUES DE QUALITÉ CONTRÔLÉS (format 2). Un marqueur SA_FIX ne peut
+  occuper que les bits NON significatifs de l'échantillon : un masque qui
+  recouvre les bits du signal ne marque rien, il recopie le signal. C'est ce
+  qui s'est produit sur l'ECG (exports du 01-02/12/2026) — environ la moitié
+  des échantillons « pacemaker », « QRS »… au hasard. Un tel masque est
+  désormais rejeté, journalisé, et conservé en attribut pour analyse.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -53,7 +70,19 @@ def probleme_h5py() -> str | None:
 
 log = logging.getLogger('mx800.courbes')
 
-VERSION_FORMAT = 1
+#: 1 : calage unique en attributs ; masques SA_FIX appliqués sans contrôle.
+#: 2 : jeu /calage continu ; masques recouvrant le signal rejetés.
+VERSION_FORMAT = 2
+
+#: Intervalle entre deux points de calage (s). 10 s : ~1 800 lignes pour 5 h,
+#: et une dérive de 3 s/h n'y fait que 8 ms entre deux points.
+PERIODE_CALAGE_S = 10.0
+
+_TYPE_CALAGE = np.dtype([
+    ('reltime', '<i8'),        # RelativeTime du résultat reçu (début de période)
+    ('utc_s', '<f8'),          # heure du Pi à la réception, secondes Unix
+    ('monotone_s', '<f8'),     # horloge monotone du Pi : révèle les sauts d'heure
+])
 
 _TYPE_CALIBRATION = np.dtype([
     ('reltime', '<i8'), ('ts_utc', 'S32'),
@@ -76,6 +105,8 @@ class Canal:
     blocs: int = 0
     dernier_reltime: int | None = None
     calibrations: int = 0
+    #: masques SA_FIX reçus, tels qu'annoncés (id -> valeur)
+    masques_recus: dict = field(default_factory=dict)
 
     @property
     def frequence_hz(self) -> float:
@@ -98,11 +129,20 @@ class EcrivainCourbes:
         self.chemin.parent.mkdir(parents=True, exist_ok=True)
         self.compression = compression
         self.canaux: dict[int, Canal] = {}
+        self.debut_utc = debut_utc
+        self._t_dernier_calage: float | None = None
         self._fichier = h5py.File(self.chemin, 'w')
         self._signaux = self._fichier.create_group('signaux')
         self._qualite = self._fichier.create_group('qualite')
         self._temps = self._fichier.create_group('temps')
         self._calibrations = self._fichier.create_group('calibrations')
+        self._calage = self._fichier.create_dataset(
+            'calage', shape=(0,), dtype=_TYPE_CALAGE, maxshape=(None,), chunks=(64,))
+        self._calage.attrs['note'] = (
+            "Couples (RelativeTime, heure du Pi) relevés à la réception des "
+            "résultats de courbes. Interpoler linéairement entre points pour "
+            "dater un bloc ; un écart entre utc_s et monotone_s signale un saut "
+            "d'horloge du Pi.")
 
         a = self._fichier.attrs
         a['version_format'] = VERSION_FORMAT
@@ -115,6 +155,8 @@ class EcrivainCourbes:
         # (PIPG p. 62, tous les champs à 0xff). On enregistre le couple
         # (RelativeTime, Date-and-Time) lu dans le MDS Create, et l'écart
         # constaté avec l'horloge du Pi. La conversion est ainsi refaisable.
+        # Calage d'ouverture, conservé pour compatibilité avec le format 1.
+        # Le jeu /calage, continu, fait autorité.
         a['calage_moniteur_reltime'] = -1 if moniteur_reltime is None else moniteur_reltime
         a['calage_moniteur_datetime_utc'] = moniteur_datetime_utc
         a['calage_ecart_horloge_s'] = (float('nan') if ecart_horloge_s is None
@@ -248,9 +290,11 @@ class EcrivainCourbes:
         # Masques par échantillon (SaFixedValSpec16, p. 83-84). Ils sont
         # extraits AVANT le masquage des bits non significatifs, faute de quoi
         # le bit de marquage disparaîtrait avec eux.
+        if masques and masques != canal.masques_recus:
+            self._noter_masques(canal, masques)
         for identifiant, masque in (masques or {}).items():
             bit = C.BIT_QUALITE_POUR_MASQUE.get(identifiant)
-            if bit is None or not masque:
+            if bit is None or not masque or not self.masque_acceptable(canal, masque):
                 continue
             touches = (bruts.astype('<u2') & np.uint16(masque)) != 0
             qualite[touches] |= bit
@@ -268,6 +312,53 @@ class EcrivainCourbes:
         canal.blocs += 1
         canal.dernier_reltime = reltime
         return combles
+
+    @staticmethod
+    def masque_acceptable(canal: Canal, masque: int) -> bool:
+        """
+        Un marqueur ne peut vivre que hors des bits significatifs (p. 82-84).
+        Si l'onde déclare moins de 16 bits significatifs, un masque qui
+        recouvre ces bits les recopierait : il est rejeté. À 16 bits
+        significatifs, aucun contrôle n'est possible et le masque est appliqué.
+        """
+        if canal.bits_significatifs >= 16:
+            return True
+        return not (masque & canal.masque_significatif)
+
+    def _noter_masques(self, canal: Canal, masques: dict[int, int]):
+        """Conserve les masques annoncés et signale ceux qui sont rejetés."""
+        canal.masques_recus = dict(masques)
+        jeu = self._signaux[canal.nom]
+
+        def libelle(i, v):
+            return f"{C.NOMS_MASQUE_QUALITE.get(i, f'id{i}')}=0x{v:04X}"
+        jeu.attrs['masques_sa_fix'] = ','.join(
+            libelle(i, v) for i, v in sorted(masques.items()))
+        rejetes = {i: v for i, v in masques.items()
+                   if v and not self.masque_acceptable(canal, v)}
+        jeu.attrs['masques_rejetes'] = ','.join(
+            libelle(i, v) for i, v in sorted(rejetes.items()))
+        if rejetes:
+            log.warning("%s : masque(s) de qualité %s ignoré(s) — ils recouvrent "
+                        "les %d bits significatifs du signal et le recopieraient "
+                        "au lieu de le marquer (PIPG p. 82-84).", canal.nom,
+                        jeu.attrs['masques_rejetes'], canal.bits_significatifs)
+
+    def ecrire_calage(self, reltime: int, *, utc_s: float | None = None,
+                      monotone_s: float | None = None, force: bool = False) -> bool:
+        """
+        Ajoute un point (RelativeTime, heure du Pi). Limité à un point toutes
+        les PERIODE_CALAGE_S secondes, sauf `force` (saut d'horloge détecté).
+        """
+        monotone_s = time.monotonic() if monotone_s is None else monotone_s
+        if (not force and self._t_dernier_calage is not None
+                and monotone_s - self._t_dernier_calage < PERIODE_CALAGE_S):
+            return False
+        utc_s = time.time() if utc_s is None else utc_s
+        self._agrandir(self._calage, np.array([(reltime, utc_s, monotone_s)],
+                                              dtype=_TYPE_CALAGE))
+        self._t_dernier_calage = monotone_s
+        return True
 
     def _combler(self, canal: Canal, reltime: int) -> int:
         """
@@ -323,6 +414,7 @@ class EcrivainCourbes:
     def fermer(self, *, fin_utc: str = '') -> dict:
         stats = self.statistiques()
         self._fichier.attrs['fin_utc'] = fin_utc
+        self._fichier.attrs['points_calage'] = self._calage.shape[0]
         for canal in self.canaux.values():
             jeu = self._signaux[canal.nom]
             jeu.attrs['echantillons'] = canal.echantillons_ecrits
@@ -330,3 +422,11 @@ class EcrivainCourbes:
             jeu.attrs['blocs'] = canal.blocs
         self._fichier.close()
         return stats
+
+    def empreinte_sha256(self) -> str:
+        """Empreinte du fichier FERMÉ, pour la table fichiers_courbes."""
+        h = hashlib.sha256()
+        with open(self.chemin, 'rb') as flux:
+            for morceau in iter(lambda: flux.read(1 << 20), b''):
+                h.update(morceau)
+        return h.hexdigest()

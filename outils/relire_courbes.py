@@ -18,13 +18,18 @@ from __future__ import annotations
 
 import argparse
 import sys
-from datetime import datetime, timedelta
 from pathlib import Path
 
 import h5py
 import numpy as np
 
 from mx800.protocole import constantes as C
+from mx800.stockage import datation as DT
+
+#: Bits de qualité issus des masques SA_FIX. En format 1, ces masques étaient
+#: appliqués sans contrôle : sur l'ECG ils recopiaient les bits bas du signal
+#: (exports du 01-02/12/2026). Seuls « invalide » et « MANQUANT » y sont fiables.
+BITS_MASQUES = C.QUAL_PACEMAKER | C.QUAL_DEFIB | C.QUAL_SATURATION | C.QUAL_QRS
 
 BITS_QUALITE = [
     (C.QUAL_INVALIDE,   'invalide'),
@@ -108,19 +113,28 @@ def analyser(chemin: Path, canal: str | None, debut_s: float, duree_s: float,
         print(f"Début        {a.get('debut_utc', '?')}   fin {a.get('fin_utc', '?')}")
 
         # Calage temporel : le poll result ne fournit pas d'abs_time_stamp
-        # (PIPG p. 62). La conversion se refait ici, à partir du couple
-        # (RelativeTime, Date-and-Time) relevé à l'association.
-        origine_ticks = int(a.get('calage_moniteur_reltime', -1))
-        origine_datetime = str(a.get('calage_moniteur_datetime_utc', ''))
-        ecart = float(a.get('calage_ecart_horloge_s', float('nan')))
-        print(f"Calage       reltime={origine_ticks} <-> {origine_datetime or '(absent)'}")
-        if not np.isnan(ecart):
-            print(f"             écart horloge moniteur - Pi : {ecart:+.1f} s")
-            if abs(ecart) > 5:
-                print("             ATTENTION : les deux horloges divergent. Les "
-                      "instants ci-dessous sont ceux du MONITEUR.")
-        if origine_ticks < 0 or not origine_datetime:
-            print("             calage absent : seuls des temps RELATIFS sont exploitables")
+        # (PIPG p. 62). Les instants affichés sont en heure du Pi, comme les
+        # numerics de mx800.db (voir mx800/stockage/datation.py).
+        version = int(a.get('version_format', 1))
+        datation = DT.depuis_fichier(f)
+        if datation.source == 'calage':
+            derive = (f", dérive du moniteur {datation.derive_s_par_h:+.1f} s/h corrigée"
+                      if datation.derive_s_par_h is not None else "")
+            print(f"Calage       {datation.points} point(s){derive}"
+                  + (" (reconstruit après coup)" if 'recalage_methode' in a else ""))
+            for saut in datation.sauts_s:
+                print(f"             saut d'horloge du Pi de {saut:+.1f} s neutralisé")
+        elif datation.source == 'attributs':
+            print("Calage       unique, à l'association (format 1) : dérive du moniteur "
+                  "NON corrigée (2-3 s/h), saut d'horloge éventuel non vu.")
+            print("             Pour un fichier recalé : python3 -m outils.recaler_courbes")
+        else:
+            print("Calage       absent : seuls des temps RELATIFS sont exploitables")
+        qualite_fiable = version >= 2 or bool(a.get('qualite_nettoyee', False))
+        if not qualite_fiable:
+            print("ATTENTION    format 1 : les marques pacemaker / défib / saturation / "
+                  "QRS ne sont pas fiables (masques non contrôlés). Seules « invalide » "
+                  "et « MANQUANT » le sont.")
         print()
 
         noms = sorted(f['signaux'])
@@ -139,6 +153,7 @@ def analyser(chemin: Path, canal: str | None, debut_s: float, duree_s: float,
             completude = 100.0 * recus / total if total else 0.0
             duree = total / freq if freq else 0.0
             marques = [f"{libelle}={int((qualite & bit).astype(bool).sum())}"
+                       + ('' if qualite_fiable or not bit & BITS_MASQUES else '(?)')
                        for bit, libelle in BITS_QUALITE[:-1]
                        if (qualite & bit).any()]
             print(f"{nom:<26}{freq:>7.1f}{recus:>10}{manquants:>11}"
@@ -192,20 +207,12 @@ def analyser(chemin: Path, canal: str | None, debut_s: float, duree_s: float,
         valeurs[(q & C.QUAL_MANQUANT).astype(bool)] = np.nan
         valeurs[(q & C.QUAL_INVALIDE).astype(bool)] = np.nan
 
-        instant = ''
-        if origine_ticks >= 0 and origine_datetime:
-            try:
-                base = datetime.fromisoformat(origine_datetime)
-                instant = (base + timedelta(
-                    seconds=(reltime_debut - origine_ticks) / C.TICKS_PAR_SECONDE)
-                ).isoformat(timespec='milliseconds')
-            except ValueError:
-                pass
+        instant = datation.iso(reltime_debut) if datation.source != 'aucune' else ''
 
         print(f"\n{cible} — {debut_s:.1f} à {i1 / freq:.1f} s "
               f"({i1 - i0} échantillons, {mode})")
         if instant:
-            print(f"début du segment : {instant} (horloge moniteur)")
+            print(f"début du segment : {instant} (heure du Pi, comme les numerics)")
         print(f"écartés du tracé : {int(np.isnan(valeurs).sum())} échantillon(s) "
               f"manquant(s) ou invalide(s)")
         print(sparkline(valeurs))
