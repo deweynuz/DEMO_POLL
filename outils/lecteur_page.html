@@ -1,0 +1,775 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Données MX800 — lecteur</title>
+<!--
+  Lecteur hors ligne des données copiées par « mx800 copier ».
+  Aucune dépendance réseau : tout est dans ce fichier et dans mx800/.
+  Les données sont chargées par <script> (une page ouverte depuis le disque
+  ne peut pas utiliser fetch). Généré par outils/lecteur.py — ne pas éditer
+  sur la clé, la copie est remplacée à chaque « mx800 copier ».
+-->
+<style>
+:root {
+  --fond: #f5f6f8; --panneau: #ffffff; --bord: #dde1e7; --texte: #1d2430;
+  --doux: #667085; --accent: #1f5fa8; --accent-doux: #e7eff9;
+  --alerte: #b42318; --alerte-doux: #fdecea; --orange: #b54708;
+  --grille: #eef0f3; --lacune: rgba(180, 35, 24, 0.10);
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  color: var(--texte); background: var(--fond); display: flex; flex-direction: column;
+}
+header {
+  display: flex; align-items: center; gap: 16px; padding: 8px 16px;
+  background: #142033; color: #fff; flex: none;
+}
+header h1 { font-size: 15px; margin: 0; font-weight: 600; letter-spacing: .2px; }
+header .gen { color: #a9b4c4; font-size: 12px; }
+header .nominatif { margin-left: auto; font-size: 12px; background: #7a1d14; padding: 3px 8px; border-radius: 4px; }
+.corps { flex: 1; display: flex; min-height: 0; }
+aside {
+  width: 300px; flex: none; border-right: 1px solid var(--bord); background: var(--panneau);
+  display: flex; flex-direction: column; min-height: 0;
+}
+aside input {
+  margin: 10px; padding: 7px 9px; border: 1px solid var(--bord); border-radius: 6px; font: inherit;
+}
+#liste { overflow-y: auto; flex: 1; }
+.item { padding: 9px 12px; border-bottom: 1px solid var(--grille); cursor: pointer; }
+.item:hover { background: #f8f9fb; }
+.item.actif { background: var(--accent-doux); border-left: 3px solid var(--accent); padding-left: 9px; }
+.item .nom { font-weight: 600; }
+.item .sous { color: var(--doux); font-size: 12px; }
+.item .code { font-family: var(--mono); font-size: 11px; color: var(--doux); }
+.puce { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 9px; background: var(--grille); color: var(--doux); margin-right: 3px; }
+.puce.rouge { background: var(--alerte-doux); color: var(--alerte); }
+main { flex: 1; overflow-y: auto; min-width: 0; padding: 14px 18px 40px; }
+.vide { color: var(--doux); margin-top: 60px; text-align: center; }
+.entete h2 { margin: 0; font-size: 20px; }
+.entete .meta { color: var(--doux); margin-top: 2px; }
+.entete .meta span { margin-right: 14px; }
+.onglets { display: flex; gap: 4px; margin: 12px 0 10px; border-bottom: 1px solid var(--bord); }
+.onglets button {
+  border: none; background: none; padding: 7px 12px; font: inherit; cursor: pointer; color: var(--doux);
+  border-bottom: 2px solid transparent; margin-bottom: -1px;
+}
+.onglets button.actif { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+.barre {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; position: sticky; top: -14px; z-index: 5;
+  background: var(--fond); padding: 8px 0;
+}
+.barre button, .barre select {
+  font: inherit; font-size: 13px; padding: 5px 10px; border: 1px solid var(--bord); border-radius: 6px;
+  background: var(--panneau); cursor: pointer; color: var(--texte);
+}
+.barre button:hover { border-color: var(--accent); }
+.barre button.principal { background: var(--accent); color: #fff; border-color: var(--accent); }
+.barre .fenetre { font-family: var(--mono); font-size: 12px; color: var(--doux); margin: 0 6px; }
+.barre .sep { width: 1px; height: 22px; background: var(--bord); margin: 0 4px; }
+.carte { background: var(--panneau); border: 1px solid var(--bord); border-radius: 8px; margin-bottom: 10px; }
+.piste { position: relative; }
+.piste canvas { display: block; width: 100%; }
+.piste .titre {
+  position: absolute; left: 8px; top: 4px; font-size: 12px; font-weight: 600; pointer-events: none;
+  background: rgba(255,255,255,.85); padding: 0 4px; border-radius: 3px;
+}
+.piste .titre i { font-style: normal; font-weight: 400; margin-left: 8px; }
+.note { color: var(--doux); font-size: 13px; padding: 10px 12px; }
+#bulle {
+  position: fixed; pointer-events: none; background: rgba(20, 32, 51, .95); color: #fff; font-size: 12px;
+  padding: 6px 8px; border-radius: 5px; display: none; z-index: 20; font-family: var(--mono); white-space: pre;
+}
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--grille); vertical-align: top; }
+th { color: var(--doux); font-weight: 600; font-size: 12px; }
+td.num { text-align: right; font-family: var(--mono); }
+h3 { font-size: 14px; margin: 18px 0 6px; }
+#menuParams {
+  position: absolute; z-index: 30; background: var(--panneau); border: 1px solid var(--bord); border-radius: 8px;
+  box-shadow: 0 6px 24px rgba(0,0,0,.12); padding: 8px 10px; max-height: 60vh; overflow-y: auto; display: none;
+  column-count: 2; column-gap: 18px; min-width: 380px;
+}
+#menuParams label { display: block; font-size: 13px; white-space: nowrap; padding: 2px 0; break-inside: avoid; }
+#menuParams small { color: var(--doux); }
+.attente { color: var(--doux); font-size: 12px; padding: 4px 12px; }
+.erreur { color: var(--alerte); background: var(--alerte-doux); padding: 10px 12px; border-radius: 6px; }
+kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--bord); border-radius: 3px; padding: 0 4px; background: #fff; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Données MX800</h1>
+  <span class="gen" id="gen"></span>
+  <span class="nominatif" id="nominatif" hidden>Données de santé nominatives</span>
+</header>
+<div class="corps">
+  <aside>
+    <input id="recherche" type="search" placeholder="Rechercher : nom, IPP, code, date…">
+    <div id="liste"></div>
+  </aside>
+  <main id="principal"><div class="vide" id="accueil">Chargement…</div></main>
+</div>
+<div id="bulle"></div>
+<div id="menuParams"></div>
+
+<script>
+'use strict';
+// ─── chargement des données (scripts locaux) ───────────────────────────────
+const MX800 = {
+  attentes: new Map(),
+  recevoir(genre, cle, donnees) {
+    const k = genre + ':' + cle;
+    const a = this.attentes.get(k);
+    if (a) { this.attentes.delete(k); a.ok(donnees); }
+  },
+};
+window.MX800 = MX800;
+function charger(src, genre, cle) {
+  return new Promise((ok, ko) => {
+    MX800.attentes.set(genre + ':' + cle, { ok });
+    const s = document.createElement('script');
+    s.src = src;
+    s.onload = () => { s.remove(); if (MX800.attentes.has(genre + ':' + cle)) ko(new Error('fichier sans données : ' + src)); };
+    s.onerror = () => { s.remove(); MX800.attentes.delete(genre + ':' + cle); ko(new Error('fichier introuvable : ' + src)); };
+    document.head.appendChild(s);
+  });
+}
+
+// ─── utilitaires ───────────────────────────────────────────────────────────
+const $ = (s) => document.querySelector(s);
+const el = (tag, attrs = {}, ...enfants) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'class') e.className = v; else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (v !== undefined && v !== null) e.setAttribute(k, v);
+  }
+  for (const c of enfants.flat()) if (c !== null && c !== undefined) e.append(c.nodeType ? c : String(c));
+  return e;
+};
+const fmtHeure = new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const fmtDate = new Intl.DateTimeFormat('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+const fmtDateHeure = (ms) => ms == null ? '—' : fmtDate.format(ms) + ' ' + fmtHeure.format(ms);
+function heureFine(ms) {
+  const d = new Date(ms);
+  return fmtHeure.format(d) + '.' + String(d.getMilliseconds()).padStart(3, '0');
+}
+function duree(s) {
+  if (s == null || !isFinite(s)) return '—';
+  s = Math.round(s);
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+  return h ? `${h} h ${String(m).padStart(2, '0')}` : m ? `${m} min ${String(r).padStart(2, '0')}` : `${r} s`;
+}
+const isoUtc = (ms) => new Date(ms).toISOString();
+function b64(texte, Type) {
+  const bin = atob(texte); const u8 = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  return new Type(u8.buffer);
+}
+function borneInf(t, x) { let a = 0, b = t.length; while (a < b) { const m = (a + b) >> 1; if (t[m] < x) a = m + 1; else b = m; } return a; }
+function telecharger(nom, texte) {
+  const url = URL.createObjectURL(new Blob(['﻿' + texte], { type: 'text/csv;charset=utf-8' }));
+  const a = el('a', { href: url, download: nom }); document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+const nomPatient = (p) => p ? [(p.nom || '').toUpperCase(), p.prenom || ''].join(' ').trim() : '';
+
+// ─── regroupement des paramètres ───────────────────────────────────────────
+const GROUPES = [
+  { id: 'fc', titre: 'Fréquence cardiaque', re: /^(HR|Pouls_SpO2|Pouls_PA|FC)\b/ , defaut: true },
+  { id: 'pa', titre: 'Pression artérielle', re: /^(NBP[sdm]|ABP[sdm]?|ART[sdm]?|PA[sdm]|PAP[sdm]?|AoP|P_?art)/i, defaut: true },
+  { id: 'spo2', titre: 'SpO₂', re: /^SpO2/, defaut: true },
+  { id: 'bis', titre: 'BIS', re: /^BIS$/, defaut: true },
+  { id: 'co2', titre: 'CO₂', re: /CO2/, defaut: true },
+  { id: 'temp', titre: 'Température', re: /^T(emp|blood|core)/, defaut: true },
+  { id: 'tof', titre: 'Curarisation (TOF)', re: /^TOF(cnt|rat)/, defaut: true },
+];
+function groupeDe(nom) { for (const g of GROUPES) if (g.re.test(nom)) return g; return null; }
+const COULEURS = ['#1f5fa8', '#c2410c', '#15803d', '#7c3aed', '#be123c', '#0e7490', '#a16207', '#4b5563'];
+
+// ─── état ──────────────────────────────────────────────────────────────────
+const E = {
+  catalogue: null, entree: null, resume: null, num: null,
+  t: null,              // temps absolus (ms) des numerics
+  vue: [0, 1],          // fenêtre affichée (ms)
+  borne: [0, 1],        // étendue de l'intervention
+  coches: new Set(),    // paramètres affichés
+  onglet: 'tendances',
+  morceaux: new Map(),  // cache des morceaux de courbes
+  jeton: 0,
+};
+const LIMITE_COURBES_MS = 120000;
+
+// ─── liste des interventions ───────────────────────────────────────────────
+function afficherListe() {
+  const q = $('#recherche').value.trim().toLowerCase();
+  const liste = $('#liste'); liste.textContent = '';
+  for (const e of E.catalogue.interventions) {
+    const texte = [e.code, e.salle, nomPatient(e.patient), e.patient?.patient_id,
+                   e.debut_ms ? fmtDate.format(e.debut_ms) : ''].join(' ').toLowerCase();
+    if (q && !texte.includes(q)) continue;
+    const titre = nomPatient(e.patient) || e.code;
+    const item = el('div', { class: 'item' + (E.entree === e ? ' actif' : ''), onclick: () => ouvrir(e) },
+      el('div', { class: 'nom' }, titre),
+      e.patient?.patient_id ? el('div', { class: 'sous' }, 'IPP ' + e.patient.patient_id) : null,
+      el('div', { class: 'sous' }, fmtDateHeure(e.debut_ms), ' · ', duree((e.fin_ms - e.debut_ms) / 1000)),
+      el('div', {}, (e.ondes || []).map(o => el('span', { class: 'puce' }, o)),
+         e.n_lacunes ? el('span', { class: 'puce rouge' }, e.n_lacunes + ' lacune' + (e.n_lacunes > 1 ? 's' : '')) : null),
+      nomPatient(e.patient) ? el('div', { class: 'code' }, e.code) : null);
+    liste.append(item);
+  }
+}
+
+// ─── ouverture d'une intervention ──────────────────────────────────────────
+async function ouvrir(e) {
+  const jeton = ++E.jeton;
+  E.entree = e; E.morceaux.clear(); E.onglet = 'tendances'; afficherListe();
+  const p = $('#principal'); p.textContent = ''; p.append(el('div', { class: 'vide' }, 'Chargement de ' + e.code + '…'));
+  try {
+    const [resume, num] = await Promise.all([
+      charger(e.chemin + '/resume.js', 'resume', e.code),
+      charger(e.chemin + '/numerics.js', 'numerics', e.code),
+    ]);
+    if (jeton !== E.jeton) return;
+    E.resume = resume; E.num = num;
+    E.t = Float64Array.from(num.t, x => x + (num.t0 || 0));
+    const debut = Math.min(resume.debut_ms ?? Infinity, E.t.length ? E.t[0] : Infinity);
+    const fin = Math.max(resume.fin_ms ?? -Infinity, E.t.length ? E.t[E.t.length - 1] : -Infinity);
+    E.borne = [debut, isFinite(fin) ? fin : debut + 60000];
+    E.vue = [...E.borne];
+    E.coches = new Set(num.parametres.filter(s => groupeDe(s.nom)?.defaut).map(s => s.nom));
+    if (!E.coches.size) num.parametres.slice(0, 4).forEach(s => E.coches.add(s.nom));
+    construireVue();
+  } catch (err) {
+    p.textContent = '';
+    p.append(el('div', { class: 'erreur' }, 'Impossible de lire cette intervention : ' + err.message +
+      '. Les fichiers du dossier lecteur sont peut-être absents : relancer « mx800 copier » avec la clé.'));
+  }
+}
+
+function construireVue() {
+  const e = E.entree, r = E.resume;
+  const p = $('#principal'); p.textContent = '';
+  const nom = nomPatient(e.patient);
+  p.append(el('div', { class: 'entete' },
+    el('h2', {}, nom || e.code),
+    el('div', { class: 'meta' },
+      e.patient?.patient_id ? el('span', {}, 'IPP ' + e.patient.patient_id) : null,
+      e.patient?.date_naissance ? el('span', {}, 'né(e) le ' + e.patient.date_naissance) : null,
+      nom ? el('span', { style: 'font-family:var(--mono)' }, e.code) : null,
+      el('span', {}, 'salle ' + (e.salle || '—')),
+      el('span', {}, fmtDateHeure(r.debut_ms), ' → ', r.fin_ms ? fmtHeure.format(r.fin_ms) : 'en cours'),
+      el('span', {}, duree((E.borne[1] - E.borne[0]) / 1000)))));
+  const onglets = el('div', { class: 'onglets' });
+  for (const [id, titre] of [['tendances', 'Tendances et courbes'], ['qualite', 'Qualité et trous']]) {
+    onglets.append(el('button', { class: E.onglet === id ? 'actif' : '', onclick: () => { E.onglet = id; construireVue(); } }, titre));
+  }
+  p.append(onglets);
+  if (E.onglet === 'qualite') return vueQualite(p);
+
+  const barre = el('div', { class: 'barre' },
+    el('button', { onclick: () => zoomer(null) }, 'Tout'),
+    el('button', { onclick: () => zoomer(3600e3) }, '1 h'),
+    el('button', { onclick: () => zoomer(600e3) }, '10 min'),
+    el('button', { onclick: () => zoomer(120e3) }, '2 min'),
+    el('button', { onclick: () => zoomer(10e3) }, '10 s'),
+    el('span', { class: 'sep' }),
+    el('button', { title: 'reculer', onclick: () => decaler(-0.8) }, '◀'),
+    el('button', { title: 'avancer', onclick: () => decaler(0.8) }, '▶'),
+    el('span', { class: 'fenetre', id: 'fenetre' }),
+    el('span', { class: 'sep' }),
+    el('button', { onclick: (ev) => menuParametres(ev) }, 'Paramètres…'),
+    el('button', { class: 'principal', onclick: exporterNumerics }, 'Exporter la fenêtre (CSV)'),
+    el('button', { id: 'exportCourbes', onclick: exporterCourbes }, 'Exporter les courbes (CSV)'));
+  p.append(barre);
+  p.append(el('div', { class: 'note', style: 'padding:0 0 6px' },
+    'Molette : zoom · glisser : déplacer · double-clic : zoom ×4 · ',
+    el('kbd', {}, '←'), ' ', el('kbd', {}, '→'), ' déplacer. Heures locales de cet ordinateur. ',
+    'Les courbes s\'affichent à partir d\'une fenêtre de 2 min.'));
+
+  // aperçu de toute l'intervention
+  const apercu = pisteCanvas('apercu', 46, 'Vue d\'ensemble');
+  p.append(el('div', { class: 'carte' }, apercu.div));
+
+  const pistes = el('div', { class: 'carte', id: 'pistesNum' });
+  p.append(pistes);
+  const courbes = el('div', { class: 'carte', id: 'pistesCourbes' });
+  p.append(courbes);
+  construirePistes();
+  dessiner();
+}
+
+// ─── pistes ────────────────────────────────────────────────────────────────
+const PISTES = [];
+function pisteCanvas(id, hauteur, titre) {
+  const canvas = el('canvas', { 'data-id': id });
+  const etiquette = el('div', { class: 'titre' }, titre);
+  const div = el('div', { class: 'piste' }, canvas, etiquette);
+  canvas.style.height = hauteur + 'px';
+  return { id, canvas, etiquette, div, hauteur };
+}
+function construirePistes() {
+  PISTES.length = 0;
+  const conteneur = $('#pistesNum'); conteneur.textContent = '';
+  const series = E.num.parametres.filter(s => E.coches.has(s.nom));
+  const panneaux = [];
+  for (const g of GROUPES) {
+    const ss = series.filter(s => groupeDe(s.nom) === g);
+    if (ss.length) panneaux.push({ titre: g.titre, series: ss });
+  }
+  for (const s of series) if (!groupeDe(s.nom)) panneaux.push({ titre: s.nom, series: [s] });
+  if (!panneaux.length) conteneur.append(el('div', { class: 'note' }, 'Aucun paramètre choisi : « Paramètres… ».'));
+  for (const pan of panneaux) {
+    const pc = pisteCanvas('n', 110, pan.titre);
+    pc.genre = 'num'; pc.series = pan.series; pc.titre = pan.titre;
+    conteneur.append(pc.div); PISTES.push(pc); brancher(pc);
+  }
+  const cc = $('#pistesCourbes'); cc.textContent = '';
+  for (const piste of E.resume.courbes) {
+    const pc = pisteCanvas('c', piste.canal.includes('ECG') ? 120 : 90,
+      piste.libelle + (piste.unite ? ' (' + piste.unite + ')' : ''));
+    pc.genre = 'onde'; pc.piste = piste;
+    cc.append(pc.div); PISTES.push(pc); brancher(pc);
+  }
+  if (!E.resume.courbes.length) cc.append(el('div', { class: 'note' }, 'Pas de courbes pour cette intervention.'));
+  const ap = document.querySelector('canvas[data-id="apercu"]');
+  if (ap && !ap.dataset.branche) { ap.dataset.branche = 1; brancherApercu(ap); }
+}
+
+function tailler(canvas) {
+  const r = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (canvas.width !== Math.round(w * r) || canvas.height !== Math.round(h * r)) {
+    canvas.width = Math.round(w * r); canvas.height = Math.round(h * r);
+  }
+  const ctx = canvas.getContext('2d'); ctx.setTransform(r, 0, 0, r, 0, 0);
+  return { ctx, w, h };
+}
+const MARGE_G = 52, MARGE_D = 10;
+
+let demandeDessin = false;
+function dessiner() {
+  if (demandeDessin) return; demandeDessin = true;
+  requestAnimationFrame(() => { demandeDessin = false; dessinerMaintenant(); });
+}
+function dessinerMaintenant() {
+  if (!E.resume || E.onglet !== 'tendances') return;
+  const f = $('#fenetre');
+  if (f) f.textContent = fmtDateHeure(E.vue[0]) + ' → ' + heureFine(E.vue[1]) + '  (' + duree((E.vue[1] - E.vue[0]) / 1000) + ')';
+  dessinerApercu();
+  const largeurOk = E.vue[1] - E.vue[0] <= LIMITE_COURBES_MS;
+  const bt = $('#exportCourbes'); if (bt) bt.disabled = !largeurOk;
+  for (const pc of PISTES) {
+    if (pc.genre === 'num') dessinerNum(pc);
+    else dessinerOnde(pc, largeurOk);
+  }
+}
+
+const xDe = (t, w) => MARGE_G + (t - E.vue[0]) / (E.vue[1] - E.vue[0]) * (w - MARGE_G - MARGE_D);
+const tDe = (x, w) => E.vue[0] + (x - MARGE_G) / (w - MARGE_G - MARGE_D) * (E.vue[1] - E.vue[0]);
+
+function graduationsTemps(ctx, w, h) {
+  const etendue = E.vue[1] - E.vue[0];
+  const pas = [100, 200, 500, 1e3, 2e3, 5e3, 10e3, 15e3, 30e3, 60e3, 120e3, 300e3, 600e3, 900e3, 1800e3, 3600e3, 7200e3]
+    .find(p => etendue / p <= 10) || 7200e3;
+  const decal = new Date(E.vue[0]).getTimezoneOffset() * -60000;
+  ctx.strokeStyle = '#eef0f3'; ctx.fillStyle = '#98a2b3'; ctx.font = '10px ' + getComputedStyle(document.body).fontFamily;
+  ctx.textAlign = 'center';
+  for (let t = Math.ceil((E.vue[0] + decal) / pas) * pas - decal; t <= E.vue[1]; t += pas) {
+    const x = xDe(t, w);
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h - 12); ctx.stroke();
+    const d = new Date(t);
+    const lib = pas < 1000 ? heureFine(t).slice(3) : pas < 60e3 ? fmtHeure.format(d) : fmtHeure.format(d).slice(0, 5);
+    ctx.fillText(lib, x, h - 2);
+  }
+}
+function dessinerLacunes(ctx, w, h) {
+  for (const l of E.resume.lacunes) {
+    if (l.type === 'saut_horloge') {
+      const x = xDe(Date.parse(l.debut_utc), w);
+      if (x < MARGE_G || x > w) continue;
+      ctx.strokeStyle = '#b54708'; ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h - 12); ctx.stroke(); ctx.setLineDash([]);
+      continue;
+    }
+    const a = Date.parse(l.debut_utc), b = Date.parse(l.fin_utc);
+    if (!(b > a)) continue;
+    const xa = Math.max(MARGE_G, xDe(a, w)), xb = Math.min(w - MARGE_D, xDe(b, w));
+    if (xb <= xa) continue;
+    ctx.fillStyle = 'rgba(180,35,24,0.10)'; ctx.fillRect(xa, 0, Math.max(1, xb - xa), h - 12);
+  }
+}
+function decouper(ctx, w, h) {
+  ctx.save(); ctx.beginPath(); ctx.rect(MARGE_G, 0, w - MARGE_G - MARGE_D, h - 12); ctx.clip();
+}
+function margeY(min, max) { return Math.max((max - min) * 0.1, Math.abs(max) * 0.02, 0.5); }
+function echelleY(ctx, w, h, min, max, unite) {
+  ctx.fillStyle = '#98a2b3'; ctx.textAlign = 'right'; ctx.strokeStyle = '#eef0f3';
+  const haut = 18, bas = h - 16;
+  const etendue = max - min || 1;
+  const brut = etendue / 4, p10 = Math.pow(10, Math.floor(Math.log10(brut)));
+  const pas = [1, 2, 2.5, 5, 10].map(k => k * p10).find(p => p >= brut) || brut;
+  for (let v = Math.ceil(min / pas) * pas; v <= max + 1e-9; v += pas) {
+    const y = bas - (v - min) / etendue * (bas - haut);
+    ctx.beginPath(); ctx.moveTo(MARGE_G, y); ctx.lineTo(w - MARGE_D, y); ctx.stroke();
+    ctx.fillText(+v.toFixed(6) + '', MARGE_G - 5, y + 3);
+  }
+  return (v) => bas - (v - min) / etendue * (bas - haut);
+}
+
+function dessinerNum(pc) {
+  const { ctx, w, h } = tailler(pc.canvas);
+  ctx.clearRect(0, 0, w, h);
+  graduationsTemps(ctx, w, h); dessinerLacunes(ctx, w, h);
+  const t = E.t, i0 = Math.max(0, borneInf(t, E.vue[0]) - 1), i1 = Math.min(t.length, borneInf(t, E.vue[1]) + 1);
+  let min = Infinity, max = -Infinity;
+  for (const s of pc.series) for (let i = i0; i < i1; i++) { const v = s.valeurs[i]; if (v != null) { if (v < min) min = v; if (v > max) max = v; } }
+  if (!isFinite(min)) { ctx.fillStyle = '#98a2b3'; ctx.textAlign = 'left'; ctx.fillText('pas de valeur valide dans cette fenêtre', MARGE_G + 8, h / 2); legende(pc); return; }
+  const marge = margeY(min, max);
+  const y = echelleY(ctx, w, h, min - marge, max + marge);
+  decouper(ctx, w, h);
+  pc.series.forEach((s, k) => {
+    ctx.strokeStyle = COULEURS[k % COULEURS.length]; ctx.fillStyle = ctx.strokeStyle; ctx.lineWidth = 1.3;
+    const parse = (i1 - i0) < 2 * w;     // peu de points : ligne avec ruptures
+    ctx.beginPath(); let ouvert = false, colonne = -1, cmin = 0, cmax = 0;
+    const isole = /^NBP|TOF/.test(s.nom);
+    for (let i = i0; i < i1; i++) {
+      const v = s.valeurs[i];
+      // rupture si valeur absente, ou trou de plus de 10 s
+      if (v == null || (i > i0 && t[i] - t[i - 1] > 10000 && !isole)) { ouvert = false; if (v == null) continue; }
+      const x = xDe(t[i], w);
+      if (isole) { ctx.fillRect(x - 1.5, y(v) - 1.5, 3, 3); continue; }
+      if (parse) { if (ouvert) ctx.lineTo(x, y(v)); else { ctx.moveTo(x, y(v)); ouvert = true; } continue; }
+      const c = Math.floor(x);
+      if (c !== colonne) { if (colonne >= 0 && ouvert) { ctx.lineTo(colonne, y(cmin)); ctx.lineTo(colonne, y(cmax)); }
+        if (!ouvert) { ctx.moveTo(c, y(v)); ouvert = true; } colonne = c; cmin = cmax = v; }
+      else { if (v < cmin) cmin = v; if (v > cmax) cmax = v; }
+    }
+    if (colonne >= 0 && ouvert && !parse) { ctx.lineTo(colonne, y(cmin)); ctx.lineTo(colonne, y(cmax)); }
+    ctx.stroke();
+  });
+  ctx.restore();
+  legende(pc);
+}
+function legende(pc) {
+  pc.etiquette.textContent = '';
+  pc.etiquette.append(pc.titre);
+  if (pc.series.length > 1 || pc.series[0].nom !== pc.titre)
+    pc.series.forEach((s, k) => pc.etiquette.append(el('i', { style: 'color:' + COULEURS[k % COULEURS.length] }, '■ ' + s.nom)));
+}
+
+// ─── courbes ───────────────────────────────────────────────────────────────
+function morceauxVisibles(piste) {
+  return piste.morceaux.filter(m => m.t1 >= E.vue[0] && m.t0 <= E.vue[1]);
+}
+async function morceau(piste, m) {
+  const cle = E.entree.code + '/' + m.fichier;
+  if (E.morceaux.has(cle)) return E.morceaux.get(cle);
+  const promesse = charger(E.entree.chemin + '/' + m.fichier, 'morceau', cle).then(d => {
+    const bruts = b64(d.bruts, Int16Array);
+    const qualite = d.qualite ? b64(d.qualite, Uint8Array) : null;
+    const n = bruts.length, valeurs = new Float32Array(n), temps = new Float64Array(n);
+    const pasMs = 1000 / d.hz;
+    for (let b = 0; b < d.blocs_ms.length; b++) {
+      const tb = d.t0 + d.blocs_ms[b];
+      for (let j = 0; j < d.par_bloc; j++) temps[b * d.par_bloc + j] = tb + j * pasMs;
+    }
+    let ic = 0; const cals = d.calibrations;
+    for (let i = 0; i < n; i++) {
+      while (ic + 1 < cals.length && cals[ic + 1].depuis_ms <= temps[i]) ic++;
+      const c = cals[ic];
+      const q = qualite ? qualite[i] : 0;
+      if (q & 0x81) { valeurs[i] = NaN; continue; }
+      if (!c || c.bas == null || c.haut == null || c.haut_brut === c.bas_brut) valeurs[i] = bruts[i];
+      else valeurs[i] = c.bas + (bruts[i] - c.bas_brut) * (c.haut - c.bas) / (c.haut_brut - c.bas_brut);
+    }
+    const sansCal = !cals.length || cals[0].bas == null;
+    return { temps, valeurs, qualite, bruts, sansCal };
+  });
+  E.morceaux.set(cle, promesse);
+  promesse.catch(() => E.morceaux.delete(cle));
+  return promesse;
+}
+
+async function dessinerOnde(pc, largeurOk) {
+  const { ctx, w, h } = tailler(pc.canvas);
+  ctx.clearRect(0, 0, w, h);
+  graduationsTemps(ctx, w, h);
+  const piste = pc.piste;
+  const titre = piste.libelle + (piste.unite ? ' (' + piste.unite + ')' : '');
+  pc.etiquette.textContent = titre;
+  ctx.textAlign = 'left'; ctx.fillStyle = '#98a2b3';
+  if (!largeurOk) { ctx.fillText('Réduire la fenêtre à 2 min ou moins pour voir la courbe (boutons « 2 min » ou « 10 s »).', MARGE_G + 8, h / 2); return; }
+  const visibles = morceauxVisibles(piste);
+  if (!visibles.length) { ctx.fillText('pas de courbe enregistrée sur cette période', MARGE_G + 8, h / 2); return; }
+  const vue = E.vue.slice(), jeton = E.jeton;
+  let donnees;
+  try {
+    const deja = visibles.every(m => E.morceaux.has(E.entree.code + '/' + m.fichier));
+    if (!deja) ctx.fillText('chargement…', MARGE_G + 8, h / 2);
+    donnees = await Promise.all(visibles.map(m => morceau(piste, m)));
+  } catch (err) { ctx.fillStyle = '#b42318'; ctx.fillText(err.message, MARGE_G + 8, h / 2); return; }
+  if (jeton !== E.jeton || vue[0] !== E.vue[0] || vue[1] !== E.vue[1]) return;
+  ctx.clearRect(0, 0, w, h); graduationsTemps(ctx, w, h); dessinerLacunes(ctx, w, h);
+  let min = Infinity, max = -Infinity, sansCal = false;
+  for (const d of donnees) {
+    sansCal = sansCal || d.sansCal;
+    const a = borneInf(d.temps, E.vue[0]), b = borneInf(d.temps, E.vue[1]);
+    for (let i = a; i < b; i++) { const v = d.valeurs[i]; if (v === v) { if (v < min) min = v; if (v > max) max = v; } }
+  }
+  if (sansCal) pc.etiquette.textContent = piste.libelle + ' (unités brutes)';
+  if (!isFinite(min)) { ctx.fillStyle = '#b42318'; ctx.fillText('échantillons invalides ou manquants sur toute la fenêtre', MARGE_G + 8, h / 2); return; }
+  const marge = (max - min) * 0.06 || 1;
+  const y = echelleY(ctx, w, h, min - marge, max + marge);
+  decouper(ctx, w, h);
+  // zones invalides / manquantes
+  ctx.fillStyle = 'rgba(152,162,179,0.18)';
+  for (const d of donnees) {
+    if (!d.qualite) continue;
+    const a = borneInf(d.temps, E.vue[0]), b = borneInf(d.temps, E.vue[1]);
+    let debut = -1;
+    for (let i = a; i <= b; i++) {
+      const mauvais = i < b && d.qualite[i] & 0x81;
+      if (mauvais && debut < 0) debut = i;
+      if (!mauvais && debut >= 0) { const xa = xDe(d.temps[debut], w), xb = xDe(d.temps[i - 1], w); ctx.fillRect(xa, 0, Math.max(1, xb - xa), h - 12); debut = -1; }
+    }
+  }
+  ctx.strokeStyle = piste.canal.includes('ECG') ? '#15803d' : piste.canal.includes('EEG') ? '#7c3aed' : '#1f5fa8';
+  ctx.lineWidth = 1; ctx.beginPath();
+  for (const d of donnees) {
+    const a = Math.max(0, borneInf(d.temps, E.vue[0]) - 1), b = Math.min(d.temps.length, borneInf(d.temps, E.vue[1]) + 1);
+    let ouvert = false, colonne = -1, cmin = 0, cmax = 0, precedent = -Infinity;
+    const dense = (b - a) > 2 * w, pas = 1000 / piste.hz;
+    for (let i = a; i < b; i++) {
+      const v = d.valeurs[i], t = d.temps[i];
+      if (v !== v || t - precedent > 3 * pas + 50) { if (colonne >= 0 && ouvert && dense) { ctx.lineTo(colonne, y(cmin)); ctx.lineTo(colonne, y(cmax)); } ouvert = false; colonne = -1; }
+      precedent = t;
+      if (v !== v) continue;
+      const x = xDe(t, w);
+      if (!dense) { if (ouvert) ctx.lineTo(x, y(v)); else { ctx.moveTo(x, y(v)); ouvert = true; } continue; }
+      const c = Math.floor(x);
+      if (c !== colonne) { if (colonne >= 0 && ouvert) { ctx.lineTo(colonne, y(cmin)); ctx.lineTo(colonne, y(cmax)); }
+        if (!ouvert) { ctx.moveTo(c, y(v)); ouvert = true; } colonne = c; cmin = cmax = v; }
+      else { if (v < cmin) cmin = v; if (v > cmax) cmax = v; }
+    }
+    if (dense && colonne >= 0 && ouvert) { ctx.lineTo(colonne, y(cmin)); ctx.lineTo(colonne, y(cmax)); }
+  }
+  ctx.stroke();
+  ctx.restore();
+  pc.donnees = donnees;
+}
+
+// ─── aperçu ────────────────────────────────────────────────────────────────
+function dessinerApercu() {
+  const c = document.querySelector('canvas[data-id="apercu"]'); if (!c) return;
+  const { ctx, w, h } = tailler(c);
+  ctx.clearRect(0, 0, w, h);
+  const X = (t) => MARGE_G + (t - E.borne[0]) / (E.borne[1] - E.borne[0]) * (w - MARGE_G - MARGE_D);
+  for (const l of E.resume.lacunes) {
+    const a = Date.parse(l.debut_utc), b = Date.parse(l.fin_utc);
+    if (l.type === 'saut_horloge') { ctx.fillStyle = '#b54708'; ctx.fillRect(X(a), 0, 1, h); }
+    else if (b > a) { ctx.fillStyle = 'rgba(180,35,24,0.25)'; ctx.fillRect(X(a), 0, Math.max(1, X(b) - X(a)), h); }
+  }
+  const s = E.num.parametres.find(s => /^HR\b/.test(s.nom)) || E.num.parametres[0];
+  if (s) {
+    let min = Infinity, max = -Infinity;
+    for (const v of s.valeurs) if (v != null) { if (v < min) min = v; if (v > max) max = v; }
+    ctx.strokeStyle = '#98a2b3'; ctx.lineWidth = 1; ctx.beginPath(); let ouvert = false;
+    for (let i = 0; i < E.t.length; i += Math.max(1, Math.floor(E.t.length / (w * 2)))) {
+      const v = s.valeurs[i]; if (v == null) { ouvert = false; continue; }
+      const x = X(E.t[i]), yy = h - 6 - (v - min) / (max - min || 1) * (h - 14);
+      if (ouvert) ctx.lineTo(x, yy); else { ctx.moveTo(x, yy); ouvert = true; }
+    }
+    ctx.stroke();
+  }
+  ctx.fillStyle = 'rgba(31,95,168,0.15)'; ctx.strokeStyle = '#1f5fa8';
+  const xa = X(E.vue[0]), xb = X(E.vue[1]);
+  ctx.fillRect(xa, 1, Math.max(2, xb - xa), h - 2); ctx.strokeRect(xa, 1, Math.max(2, xb - xa), h - 2);
+  ctx.fillStyle = '#667085'; ctx.textAlign = 'left'; ctx.font = '10px ' + getComputedStyle(document.body).fontFamily;
+  ctx.fillText(fmtHeure.format(E.borne[0]).slice(0, 5), MARGE_G, h - 2);
+  ctx.textAlign = 'right'; ctx.fillText(fmtHeure.format(E.borne[1]).slice(0, 5), w - MARGE_D, h - 2);
+}
+function brancherApercu(c) {
+  let glisse = false;
+  const aller = (ev) => {
+    const r = c.getBoundingClientRect(), w = r.width;
+    const t = E.borne[0] + (ev.clientX - r.left - MARGE_G) / (w - MARGE_G - MARGE_D) * (E.borne[1] - E.borne[0]);
+    const l = E.vue[1] - E.vue[0]; fixerVue(t - l / 2, t + l / 2);
+  };
+  c.addEventListener('mousedown', (ev) => { glisse = true; aller(ev); });
+  window.addEventListener('mousemove', (ev) => { if (glisse) aller(ev); });
+  window.addEventListener('mouseup', () => { glisse = false; });
+}
+
+// ─── navigation ────────────────────────────────────────────────────────────
+function fixerVue(a, b) {
+  const l = Math.max(1000, Math.min(b - a, E.borne[1] - E.borne[0]));
+  if (a < E.borne[0]) a = E.borne[0];
+  if (a + l > E.borne[1]) a = E.borne[1] - l;
+  E.vue = [a, a + l]; dessiner();
+}
+function zoomer(largeur) {
+  if (largeur == null) return fixerVue(...E.borne);
+  const c = (E.vue[0] + E.vue[1]) / 2; fixerVue(c - largeur / 2, c + largeur / 2);
+}
+function decaler(f) { const l = E.vue[1] - E.vue[0]; fixerVue(E.vue[0] + f * l, E.vue[1] + f * l); }
+function brancher(pc) {
+  const c = pc.canvas; let depart = null;
+  c.addEventListener('wheel', (ev) => {
+    ev.preventDefault();
+    const r = c.getBoundingClientRect(), t = tDe(ev.clientX - r.left, r.width);
+    const f = Math.exp(ev.deltaY * 0.0015);
+    fixerVue(t - (t - E.vue[0]) * f, t + (E.vue[1] - t) * f);
+  }, { passive: false });
+  c.addEventListener('mousedown', (ev) => { depart = { x: ev.clientX, vue: E.vue.slice(), w: c.getBoundingClientRect().width }; c.style.cursor = 'grabbing'; });
+  window.addEventListener('mousemove', (ev) => {
+    if (depart) {
+      const dt = (ev.clientX - depart.x) / (depart.w - MARGE_G - MARGE_D) * (depart.vue[1] - depart.vue[0]);
+      fixerVue(depart.vue[0] - dt, depart.vue[1] - dt);
+    }
+  });
+  window.addEventListener('mouseup', () => { if (depart) { depart = null; c.style.cursor = ''; } });
+  c.addEventListener('dblclick', (ev) => {
+    const r = c.getBoundingClientRect(), t = tDe(ev.clientX - r.left, r.width), l = (E.vue[1] - E.vue[0]) / 4;
+    fixerVue(t - l / 2, t + l / 2);
+  });
+  c.addEventListener('mousemove', (ev) => bulle(ev, pc));
+  c.addEventListener('mouseleave', () => { $('#bulle').style.display = 'none'; });
+}
+function bulle(ev, pc) {
+  const b = $('#bulle');
+  const r = pc.canvas.getBoundingClientRect(), x = ev.clientX - r.left;
+  if (x < MARGE_G) { b.style.display = 'none'; return; }
+  const t = tDe(x, r.width);
+  const lignes = [fmtDate.format(t) + ' ' + heureFine(t)];
+  if (pc.genre === 'num') {
+    const i = borneInf(E.t, t);
+    const j = (i > 0 && (i >= E.t.length || t - E.t[i - 1] < E.t[i] - t)) ? i - 1 : i;
+    if (j < E.t.length && Math.abs(E.t[j] - t) < 5000) {
+      for (const s of pc.series) lignes.push(s.nom.padEnd(18) + (s.valeurs[j] == null ? '—' : s.valeurs[j]));
+    }
+  } else if (pc.donnees) {
+    for (const d of pc.donnees) {
+      const i = borneInf(d.temps, t);
+      if (i < d.temps.length && Math.abs(d.temps[i] - t) < 50) {
+        const v = d.valeurs[i];
+        lignes.push(pc.piste.libelle + ' : ' + (v === v ? v.toFixed(3) : (d.qualite && d.qualite[i] & 0x80 ? 'manquant' : 'invalide')));
+        break;
+      }
+    }
+  }
+  b.textContent = lignes.join('\n'); b.style.display = 'block';
+  b.style.left = Math.min(window.innerWidth - b.offsetWidth - 8, ev.clientX + 14) + 'px';
+  b.style.top = (ev.clientY + 14) + 'px';
+}
+document.addEventListener('keydown', (ev) => {
+  if (!E.resume || ev.target.tagName === 'INPUT') return;
+  if (ev.key === 'ArrowLeft') decaler(-0.5); else if (ev.key === 'ArrowRight') decaler(0.5);
+});
+window.addEventListener('resize', dessiner);
+
+function menuParametres(ev) {
+  const m = $('#menuParams');
+  if (m.style.display === 'block') { m.style.display = 'none'; return; }
+  m.textContent = '';
+  for (const s of E.num.parametres) {
+    const cb = el('input', { type: 'checkbox' }); cb.checked = E.coches.has(s.nom);
+    cb.addEventListener('change', () => { cb.checked ? E.coches.add(s.nom) : E.coches.delete(s.nom); construirePistes(); dessiner(); });
+    m.append(el('label', {}, cb, ' ', s.nom, ' ', el('small', {}, '(' + s.n + ')')));
+  }
+  if (E.resume.invalides_seuls?.length) m.append(el('label', {}, el('small', {}, 'Sans aucune valeur valide : ' + E.resume.invalides_seuls.join(', '))));
+  const r = ev.target.getBoundingClientRect();
+  m.style.left = r.left + 'px'; m.style.top = (r.bottom + 4) + 'px'; m.style.display = 'block';
+}
+document.addEventListener('mousedown', (ev) => {
+  const m = $('#menuParams');
+  if (m.style.display === 'block' && !m.contains(ev.target) && ev.target.textContent !== 'Paramètres…') m.style.display = 'none';
+});
+
+// ─── exports ───────────────────────────────────────────────────────────────
+function nomExport(suffixe) {
+  const d = new Date(E.vue[0]), p = (n) => String(n).padStart(2, '0');
+  return `${E.entree.code}_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}_${suffixe}.csv`;
+}
+function exporterNumerics() {
+  const series = E.num.parametres;
+  const a = borneInf(E.t, E.vue[0]), b = borneInf(E.t, E.vue[1]);
+  const sep = ';';
+  const lignes = [['ts_utc', 'heure_locale', ...series.map(s => s.nom)].join(sep)];
+  for (let i = a; i < b; i++) {
+    const vals = series.map(s => s.valeurs[i] == null ? '' : String(s.valeurs[i]).replace('.', ','));
+    if (vals.every(v => v === '')) continue;
+    lignes.push([isoUtc(E.t[i]), fmtDate.format(E.t[i]) + ' ' + fmtHeure.format(E.t[i]), ...vals].join(sep));
+  }
+  telecharger(nomExport('numerics'), lignes.join('\r\n') + '\r\n');
+}
+async function exporterCourbes() {
+  if (E.vue[1] - E.vue[0] > LIMITE_COURBES_MS) return;
+  const sep = ';', lignes = [['canal', 'ts_utc', 'valeur', 'brut', 'qualite'].join(sep)];
+  for (const piste of E.resume.courbes) {
+    const donnees = await Promise.all(morceauxVisibles(piste).map(m => morceau(piste, m)));
+    for (const d of donnees) {
+      const a = borneInf(d.temps, E.vue[0]), b = borneInf(d.temps, E.vue[1]);
+      for (let i = a; i < b; i++) {
+        const v = d.valeurs[i], q = d.qualite ? d.qualite[i] : 0;
+        lignes.push([piste.libelle, isoUtc(d.temps[i]), v === v ? String(+v.toFixed(5)).replace('.', ',') : '', d.bruts[i],
+                     q & 0x80 ? 'manquant' : q & 1 ? 'invalide' : ''].join(sep));
+      }
+    }
+  }
+  telecharger(nomExport('courbes'), lignes.join('\r\n') + '\r\n');
+}
+
+// ─── onglet qualité ────────────────────────────────────────────────────────
+function vueQualite(p) {
+  const r = E.resume;
+  const tab = (entetes, lignes) => el('table', {}, el('tr', {}, entetes.map(x => el('th', {}, x))),
+    lignes.map(l => el('tr', {}, l.map((x, k) => el('td', { class: typeof x === 'number' ? 'num' : '' }, x ?? '—')))));
+  p.append(el('h3', {}, 'Courbes'));
+  p.append(r.courbes.length ? tab(['Onde', 'Fréquence', 'Durée', 'Manquants', 'Invalides', 'Complétude', 'Datation', 'Fichier(s)'],
+    r.courbes.map(c => [c.libelle, c.hz + ' Hz', duree(c.echantillons / c.hz), c.manquants, c.invalides,
+      (100 * (c.echantillons - c.manquants) / c.echantillons).toFixed(2) + ' %',
+      c.datation + (c.derive_s_par_h != null ? ` (dérive ${c.derive_s_par_h.toFixed(1)} s/h)` : ''), c.fichier_source])) :
+    el('div', { class: 'note' }, 'Aucune courbe.'));
+  p.append(el('h3', {}, 'Lacunes d\'acquisition'));
+  p.append(r.lacunes.length ? tab(['Type', 'Début', 'Fin', 'Durée', 'Détail'],
+    r.lacunes.map(l => [l.type, l.debut_utc ? heureFine(Date.parse(l.debut_utc)) : '—',
+      l.fin_utc ? heureFine(Date.parse(l.fin_utc)) : '—',
+      l.type === 'saut_horloge' ? (l.duree_s > 0 ? '+' : '') + l.duree_s + ' s (saut)' : duree(l.duree_s), l.detail])) :
+    el('div', { class: 'note' }, 'Aucune lacune enregistrée.'));
+  p.append(el('h3', {}, 'Sessions (connexions au moniteur)'));
+  p.append(tab(['Début', 'Fin', 'Fin par', 'Horloge du Pi', 'Écart moniteur', 'Courbes', 'Version'],
+    r.sessions.map(s => [fmtDateHeure(Date.parse(s.debut_utc)), s.fin_utc ? fmtHeure.format(Date.parse(s.fin_utc)) : 'en cours',
+      s.fin_motif, (s.horloge_source || '?') + (s.horloge_synchronisee ? ' (synchronisée)' : ' (NON synchronisée)'),
+      s.ecart_horloge_s != null ? s.ecart_horloge_s.toFixed(1) + ' s' : '—', s.courbes_negociees ? 'oui' : 'non',
+      (s.git_commit || '').slice(0, 7)])));
+  if (r.invalides_seuls?.length) {
+    p.append(el('h3', {}, 'Paramètres sans aucune valeur valide'));
+    p.append(el('div', { class: 'note' }, r.invalides_seuls.join(', ')));
+  }
+  p.append(el('div', { class: 'note' }, 'Les heures sont celles de cet ordinateur (heure locale). ' +
+    'Les courbes sont datées sur l\'horloge du Pi, comme les numerics ; « recalé (format 1, ±1 s) » désigne ' +
+    'les enregistrements antérieurs au 03/12/2026, recalés après coup.'));
+}
+
+// ─── démarrage ─────────────────────────────────────────────────────────────
+charger('mx800/lecteur/catalogue.js', 'catalogue', 'catalogue').then(cat => {
+  E.catalogue = cat;
+  $('#gen').textContent = cat.interventions.length + ' intervention(s) · préparé le ' + fmtDateHeure(Date.parse(cat.genere_utc));
+  $('#nominatif').hidden = !cat.nominatif;
+  $('#accueil').textContent = cat.interventions.length ? 'Choisir une intervention dans la liste.' : 'Aucune intervention sur cette clé.';
+  $('#recherche').addEventListener('input', afficherListe);
+  afficherListe();
+}).catch(() => {
+  $('#accueil').textContent = '';
+  $('#accueil').append(el('div', { class: 'erreur' },
+    'Catalogue introuvable (mx800/lecteur/catalogue.js). Cette page doit rester à la racine de la clé, ' +
+    'à côté du dossier mx800. Si elle y est, relancer « mx800 copier » avec la clé branchée sur le Pi.'));
+});
+</script>
+</body>
+</html>

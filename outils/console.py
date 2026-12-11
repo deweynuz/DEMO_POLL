@@ -343,6 +343,17 @@ def cmd_copier(args, cfg) -> int:
             (racine / X.DOSSIER_RACINE / 'LISEZMOI.txt').write_text(X.LISEZMOI, encoding='utf-8')
         except OSError:
             pass
+        # Lecteur hors ligne (LIRE_LES_DONNEES.html) : toutes les interventions de
+        # la clé, y compris celles copiées auparavant. Un échec ne compromet pas
+        # la copie, qui est vérifiée ensuite indépendamment.
+        try:
+            from outils import lecteur
+            print(f"{GRIS}  préparation du lecteur…{NORMAL}")
+            n = lecteur.generer(racine, anonyme=args.anonyme, afficher=lambda _m: None)
+            print(f"  lecteur : {n} intervention(s) — ouvrir {lecteur.NOM_PAGE} "
+                  f"à la racine de la clé")
+        except Exception as e:                    # noqa: BLE001
+            print(f"{ORANGE}  lecteur non préparé : {e}{NORMAL}")
 
         # Relecture. Clé montée par nous : démontage puis remontage en lecture
         # seule, pour relire le support et non la mémoire du noyau.

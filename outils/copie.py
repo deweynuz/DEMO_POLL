@@ -52,6 +52,11 @@ LOT_PURGE = 5000
 LISEZMOI = """\
 Données d'acquisition MX800 — copie produite par « mx800 copier ».
 
+POUR LES REGARDER : ouvrir LIRE_LES_DONNEES.html, à la racine de la clé, par
+un double-clic. Il s'ouvre dans Chrome, Edge, Safari ou Firefox, sur Mac ou PC,
+sans rien installer et sans internet : tendances, courbes, lacunes, export CSV
+d'une fenêtre de temps. Garder la page à côté du dossier mx800.
+
 Un dossier par intervention, nommé par son code de recherche :
 
   <CODE>.csv          mesures valides, une ligne par instant, une colonne par
